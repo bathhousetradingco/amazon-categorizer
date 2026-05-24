@@ -1720,15 +1720,18 @@ function parsePendingReceiptAmount(value){
   return Number.isFinite(amount) && amount > 0 ? amount : NaN;
 }
 
-function openPendingReceiptsModal(){
+function openPendingReceiptsModal(options = {}){
   modalTitle.innerText = "Receipt Inbox";
+  const statusMessage = String(options.statusMessage || "").trim();
   modalContent.innerHTML = `
     <div class="pendingReceiptPanel">
+      ${statusMessage ? `<div class="pendingReceiptNotice">${escapeHtml(statusMessage)}</div>` : ""}
       <section class="uiSection">
         <div class="sectionLabel">Capture</div>
         <div class="pendingReceiptForm">
           <label class="pendingReceiptFileLabel" for="pendingReceiptFile">📸 Receipt Photo or File</label>
-          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment">
+          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment" onchange="updatePendingReceiptFileStatus()">
+          <div id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</div>
           <div class="pendingReceiptGrid">
             <label>
               Date
@@ -1743,7 +1746,8 @@ function openPendingReceiptsModal(){
             Merchant
             <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
           </label>
-          <button class="category-btn" style="background:#7c3aed;margin-bottom:0;" onclick="savePendingReceipt()">Save Receipt</button>
+          <button id="pendingReceiptSaveBtn" class="category-btn" style="background:#7c3aed;margin-bottom:0;" onclick="savePendingReceipt()">Save Receipt</button>
+          <div id="pendingReceiptSaveStatus" class="small pendingReceiptStatus"></div>
         </div>
       </section>
 
@@ -1759,6 +1763,28 @@ function openPendingReceiptsModal(){
   const dateInput = document.getElementById("pendingReceiptDate");
   if(dateInput) dateInput.value = getTodayInputDate();
   renderPendingReceiptList();
+}
+
+function updatePendingReceiptFileStatus(){
+  const file = document.getElementById("pendingReceiptFile")?.files?.[0];
+  const status = document.getElementById("pendingReceiptFileStatus");
+  if(!status) return;
+  if(!file){
+    status.innerText = "No file selected.";
+    return;
+  }
+  const size = Number.isFinite(file.size) ? ` (${Math.max(1, Math.round(file.size / 1024))} KB)` : "";
+  status.innerText = `${file.name || "Receipt file"}${size}`;
+}
+
+function setPendingReceiptSaving(isSaving, message = ""){
+  const saveBtn = document.getElementById("pendingReceiptSaveBtn");
+  const status = document.getElementById("pendingReceiptSaveStatus");
+  if(saveBtn){
+    saveBtn.disabled = isSaving;
+    saveBtn.innerText = isSaving ? "Saving Receipt..." : "Save Receipt";
+  }
+  if(status) status.innerText = message;
 }
 
 async function savePendingReceipt(){
@@ -1783,11 +1809,14 @@ async function savePendingReceipt(){
 
   let preparedReceipt;
   try{
+    setPendingReceiptSaving(true, "Preparing receipt file...");
     preparedReceipt = await prepareReceiptUploadFile(file);
   }catch(error){
     console.error("Pending receipt preparation failed", error);
     alert(error?.message || "Unsupported receipt image. Please upload a JPG, PNG, HEIC, or PDF receipt.");
     fileInput.value = "";
+    updatePendingReceiptFileStatus();
+    setPendingReceiptSaving(false);
     return;
   }
 
@@ -1797,6 +1826,7 @@ async function savePendingReceipt(){
   const merchantName = String(document.getElementById("pendingReceiptMerchant")?.value || "").trim() || null;
   const purchaseDate = String(document.getElementById("pendingReceiptDate")?.value || "").trim() || null;
 
+  setPendingReceiptSaving(true, "Uploading receipt...");
   const { error: uploadError } = await supabaseClient
     .storage
     .from("receipts")
@@ -1809,9 +1839,12 @@ async function savePendingReceipt(){
     console.error("Pending receipt upload error:", uploadError);
     alert("Error uploading receipt.");
     fileInput.value = "";
+    updatePendingReceiptFileStatus();
+    setPendingReceiptSaving(false);
     return;
   }
 
+  setPendingReceiptSaving(true, "Saving receipt details...");
   const { error: insertError } = await supabaseClient
     .from("pending_receipts")
     .insert({
@@ -1829,15 +1862,21 @@ async function savePendingReceipt(){
     await supabaseClient.storage.from("receipts").remove([filePath]);
     alert("Error saving receipt to the inbox.");
     fileInput.value = "";
+    updatePendingReceiptFileStatus();
+    setPendingReceiptSaving(false);
     return;
   }
 
+  setPendingReceiptSaving(true, "Checking for a matching transaction...");
   const matchResult = await matchPendingReceiptsNow({ silent: true });
   if(matchResult.matched > 0){
     await loadTransactions({ skipAmazonAutoSync: true });
   }
-  openPendingReceiptsModal();
-  alert(matchResult.matched > 0 ? "Receipt saved and matched to a transaction." : "Receipt saved to the inbox.");
+  openPendingReceiptsModal({
+    statusMessage: matchResult.matched > 0
+      ? "Receipt saved and matched to a transaction."
+      : "Receipt saved to the inbox."
+  });
 }
 
 async function matchPendingReceiptsNow(options = {}){
@@ -1907,6 +1946,8 @@ async function renderPendingReceiptList(){
 }
 
 async function openPendingReceiptPreview(receiptUrl){
+  modalTitle.innerText = "Pending Receipt";
+  modalContent.innerHTML = `<div class="small" style="padding:14px;">Loading receipt preview...</div>`;
   await openReceiptViewerModal({ receipt_url: receiptUrl }, "pendingReceipts", "Pending Receipt");
 }
 
@@ -2506,7 +2547,7 @@ async function openReceiptViewerModal(item, backAction = "", title = "Receipt Pr
 const backRoute = typeof backAction === "string" ? backAction : "";
 setModalBackAction(backRoute ? ModalRoutes[backRoute] : (typeof backAction === "function" ? backAction : null));
 
-if(!item?.id) return;
+	if(!item) return;
 
 if(!item.receipt_url){
   alert("No receipt attached.");
