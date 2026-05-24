@@ -90,6 +90,7 @@ Deno.serve(async (req) => {
         item_id: itemId,
         upserted: result.upserted,
         removed: result.removed,
+        receipts_matched: result.receiptsMatched,
       });
     }
 

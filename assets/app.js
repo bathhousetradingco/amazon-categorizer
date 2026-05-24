@@ -57,6 +57,7 @@ function getAllowedCategoryName(value, fallback = "Needs Review"){
 const ModalRoutes = {
   split: () => openSplitModal(),
   detectedItems: () => openDetectedReceiptItemsModal(),
+  pendingReceipts: () => openPendingReceiptsModal(),
 };
 
 function runModalRoute(routeName){
@@ -76,7 +77,7 @@ function triggerHaptic(style = "light"){
 
 function enableHaptics(){
   document.addEventListener("click", (event) => {
-    const interactive = event.target.closest("button, select, input[type='date'], .category-btn, .touchButton, .modalItem, .totalRow, .receiptUploadLabel");
+    const interactive = event.target.closest("button, select, input[type='date'], .category-btn, .touchButton, .modalItem, .totalRow, .receiptUploadLabel, .pendingReceiptFileLabel");
     if(!interactive || interactive.disabled) return;
     const tone = interactive.classList.contains("splitHeaderExit") || /remove|close|cancel|clear/i.test((interactive.innerText || "").trim()) ? "heavy" : "light";
     triggerHaptic(tone);
@@ -1201,11 +1202,14 @@ async function forcePlaidSync(){
     const repairedLabel = typeof result.webhook_repairs === "number"
       ? ` Webhooks repaired: ${result.webhook_repairs}.`
       : "";
+    const receiptsMatchedLabel = typeof result.receipts_matched === "number"
+      ? ` Receipts matched: ${result.receipts_matched}.`
+      : "";
     const repairErrorLabel = result.webhook_repair_errors?.length
       ? ` Webhook repair errors: ${result.webhook_repair_errors.length}.`
       : "";
 
-    alert(`Transactions synced!${resetLabel}${repairedLabel}${repairErrorLabel}`);
+    alert(`Transactions synced!${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}`);
 
   } catch(err){
     console.error(err);
@@ -1694,6 +1698,297 @@ if(toggleBtn) toggleBtn.innerText = "Show Only Uncategorized";
 
 currentIndex = 0;
 showCard();
+}
+
+/* ================= PENDING RECEIPTS ================= */
+
+function createClientId(){
+  if(window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function getTodayInputDate(){
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function parsePendingReceiptAmount(value){
+  const trimmed = String(value || "").trim();
+  if(!trimmed) return null;
+  const amount = Number(trimmed);
+  return Number.isFinite(amount) && amount > 0 ? amount : NaN;
+}
+
+function openPendingReceiptsModal(){
+  modalTitle.innerText = "Receipt Inbox";
+  modalContent.innerHTML = `
+    <div class="pendingReceiptPanel">
+      <section class="uiSection">
+        <div class="sectionLabel">Capture</div>
+        <div class="pendingReceiptForm">
+          <label class="pendingReceiptFileLabel" for="pendingReceiptFile">📸 Receipt Photo or File</label>
+          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment">
+          <div class="pendingReceiptGrid">
+            <label>
+              Date
+              <input id="pendingReceiptDate" type="date">
+            </label>
+            <label>
+              Amount
+              <input id="pendingReceiptAmount" type="number" step="0.01" inputmode="decimal" placeholder="0.00">
+            </label>
+          </div>
+          <label>
+            Merchant
+            <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
+          </label>
+          <button class="category-btn" style="background:#7c3aed;margin-bottom:0;" onclick="savePendingReceipt()">Save Receipt</button>
+        </div>
+      </section>
+
+      <section class="uiSection">
+        <div class="sectionLabel">Pending</div>
+        <div id="pendingReceiptList" class="pendingReceiptList">
+          <div class="small">Loading receipts...</div>
+        </div>
+      </section>
+    </div>
+  `;
+  openModal();
+  const dateInput = document.getElementById("pendingReceiptDate");
+  if(dateInput) dateInput.value = getTodayInputDate();
+  renderPendingReceiptList();
+}
+
+async function savePendingReceipt(){
+  const fileInput = document.getElementById("pendingReceiptFile");
+  const file = fileInput?.files?.[0];
+  if(!file){
+    alert("Choose a receipt photo or file.");
+    return;
+  }
+
+  const amount = parsePendingReceiptAmount(document.getElementById("pendingReceiptAmount")?.value);
+  if(Number.isNaN(amount)){
+    alert("Enter a valid receipt amount or leave it blank.");
+    return;
+  }
+
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if(!session){
+    alert("You must be logged in.");
+    return;
+  }
+
+  let preparedReceipt;
+  try{
+    preparedReceipt = await prepareReceiptUploadFile(file);
+  }catch(error){
+    console.error("Pending receipt preparation failed", error);
+    alert(error?.message || "Unsupported receipt image. Please upload a JPG, PNG, HEIC, or PDF receipt.");
+    fileInput.value = "";
+    return;
+  }
+
+  const pendingReceiptId = createClientId();
+  const safeExt = preparedReceipt.safeExt || sanitizeReceiptFileExt(preparedReceipt.file);
+  const filePath = `receipts/pending/${session.user.id}/${pendingReceiptId}.${safeExt}`;
+  const merchantName = String(document.getElementById("pendingReceiptMerchant")?.value || "").trim() || null;
+  const purchaseDate = String(document.getElementById("pendingReceiptDate")?.value || "").trim() || null;
+
+  const { error: uploadError } = await supabaseClient
+    .storage
+    .from("receipts")
+    .upload(filePath, preparedReceipt.file, {
+      upsert: true,
+      contentType: preparedReceipt.contentType || preparedReceipt.file.type || undefined
+    });
+
+  if(uploadError){
+    console.error("Pending receipt upload error:", uploadError);
+    alert("Error uploading receipt.");
+    fileInput.value = "";
+    return;
+  }
+
+  const { error: insertError } = await supabaseClient
+    .from("pending_receipts")
+    .insert({
+      id: pendingReceiptId,
+      user_id: session.user.id,
+      receipt_url: filePath,
+      receipt_file_name: preparedReceipt.file.name || file.name || "receipt",
+      merchant_name: merchantName,
+      purchase_date: purchaseDate,
+      amount
+    });
+
+  if(insertError){
+    console.error("Pending receipt insert error:", insertError);
+    await supabaseClient.storage.from("receipts").remove([filePath]);
+    alert("Error saving receipt to the inbox.");
+    fileInput.value = "";
+    return;
+  }
+
+  const matchResult = await matchPendingReceiptsNow({ silent: true });
+  if(matchResult.matched > 0){
+    await loadTransactions({ skipAmazonAutoSync: true });
+  }
+  openPendingReceiptsModal();
+  alert(matchResult.matched > 0 ? "Receipt saved and matched to a transaction." : "Receipt saved to the inbox.");
+}
+
+async function matchPendingReceiptsNow(options = {}){
+  try{
+    const { response, result } = await invokeEdgeFunction("match-pending-receipts", {});
+    if(!response?.ok || !result?.success){
+      if(!options.silent) alert("Receipt matching failed.");
+      console.warn("Receipt matching failed", result);
+      return { matched: 0, errors: result?.errors || [] };
+    }
+    return { matched: Number(result.matched || 0), errors: result.errors || [] };
+  }catch(error){
+    console.warn("Receipt matching error", error);
+    if(!options.silent) alert("Receipt matching failed.");
+    return { matched: 0, errors: [{ phase: "client", message: error?.message || "Receipt matching failed" }] };
+  }
+}
+
+async function renderPendingReceiptList(){
+  const list = document.getElementById("pendingReceiptList");
+  if(!list) return;
+
+  const { data: rows, error } = await supabaseClient
+    .from("pending_receipts")
+    .select("id,receipt_url,merchant_name,purchase_date,amount,created_at")
+    .eq("status", "pending")
+    .order("purchase_date", { ascending: false, nullsFirst: false })
+    .order("created_at", { ascending: false });
+
+  if(error){
+    console.error("Pending receipts load error", error);
+    list.innerHTML = `<div class="small">Receipt inbox is not available yet.</div>`;
+    return;
+  }
+
+  if(!rows?.length){
+    list.innerHTML = `<div class="small">No pending receipts.</div>`;
+    return;
+  }
+
+  const currentItem = data[currentIndex] || {};
+  const canAttachToCurrent = !!currentItem.id && !currentItem.receipt_url;
+
+  list.innerHTML = rows.map((row) => {
+    const merchant = escapeHtml(row.merchant_name || "Unknown merchant");
+    const date = escapeHtml(row.purchase_date || "No date");
+    const amount = Number.isFinite(Number(row.amount)) ? Utils.money(row.amount) : "No amount";
+    const created = row.created_at ? new Date(row.created_at).toLocaleString() : "";
+    const attachButton = canAttachToCurrent
+      ? `<button class="touchButton" style="background:#1565c0;color:white;" onclick="attachPendingReceiptToCurrentTransaction(${htmlJsString(row.id)})">Attach Current</button>`
+      : "";
+    return `
+      <div class="pendingReceiptItem">
+        <div class="pendingReceiptMeta">
+          <strong>${merchant}</strong>
+          <span>${date} - ${escapeHtml(amount)}</span>
+          ${created ? `<span>${escapeHtml(created)}</span>` : ""}
+        </div>
+        <div class="pendingReceiptActions">
+          <button class="touchButton" style="background:#111827;color:white;" onclick="openPendingReceiptPreview(${htmlJsString(row.receipt_url)})">View</button>
+          ${attachButton}
+          <button class="touchButton" style="background:#b91c1c;color:white;" onclick="deletePendingReceipt(${htmlJsString(row.id)})">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function openPendingReceiptPreview(receiptUrl){
+  await openReceiptViewerModal({ receipt_url: receiptUrl }, "pendingReceipts", "Pending Receipt");
+}
+
+async function attachPendingReceiptToCurrentTransaction(pendingReceiptId){
+  const item = data[currentIndex];
+  if(!item?.id){
+    alert("No transaction selected.");
+    return;
+  }
+  if(item.receipt_url){
+    alert("The current transaction already has a receipt.");
+    return;
+  }
+
+  const { data: pendingReceipt, error: pendingError } = await supabaseClient
+    .from("pending_receipts")
+    .select("id,receipt_url")
+    .eq("id", pendingReceiptId)
+    .eq("status", "pending")
+    .maybeSingle();
+
+  if(pendingError || !pendingReceipt?.receipt_url){
+    console.error("Pending receipt lookup failed", pendingError);
+    alert("Unable to load that receipt.");
+    return;
+  }
+
+  const { error: updateError } = await Api.updateTransaction(item.id, {
+    receipt_url: pendingReceipt.receipt_url
+  });
+
+  if(updateError){
+    console.error("Manual pending receipt attach failed", updateError);
+    alert("Error attaching receipt to the current transaction.");
+    return;
+  }
+
+  const { error: pendingUpdateError } = await supabaseClient
+    .from("pending_receipts")
+    .update({
+      status: "matched",
+      matched_transaction_id: item.id,
+      matched_at: new Date().toISOString(),
+      match_note: "Manual receipt inbox attachment"
+    })
+    .eq("id", pendingReceiptId)
+    .eq("status", "pending");
+
+  if(pendingUpdateError){
+    console.warn("Receipt attached, but inbox status update failed", pendingUpdateError);
+  }
+
+  item.receipt_url = pendingReceipt.receipt_url;
+  clearReceiptAnalysisCacheForTransaction(item.id);
+  showCard();
+  await renderPendingReceiptList();
+  alert("Receipt attached to the current transaction.");
+}
+
+async function deletePendingReceipt(pendingReceiptId){
+  if(!confirm("Delete this pending receipt?")) return;
+
+  const { data: deletedRows, error } = await supabaseClient
+    .from("pending_receipts")
+    .delete()
+    .eq("id", pendingReceiptId)
+    .eq("status", "pending")
+    .select("id,receipt_url");
+
+  if(error || !Array.isArray(deletedRows) || deletedRows.length !== 1){
+    console.error("Pending receipt delete failed", error);
+    alert("Unable to delete pending receipt.");
+    return;
+  }
+
+  const receiptUrl = deletedRows[0]?.receipt_url;
+  if(receiptUrl){
+    const { error: storageError } = await supabaseClient.storage.from("receipts").remove([receiptUrl]);
+    if(storageError) console.warn("Unable to remove deleted pending receipt file", storageError);
+  }
+
+  await renderPendingReceiptList();
 }
 
 async function deleteTransaction(){

@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from "./fetch.ts";
+import { matchPendingReceiptsForUser } from "./pending-receipts.ts";
 
 type SyncAccount = {
   id: string;
@@ -11,9 +12,18 @@ type SyncAccount = {
 type SyncResult = {
   upserted: number;
   removed: number;
+  receiptsMatched: number;
   finalCursor: string | null;
   errors: Array<{
-    phase: "plaid_sync" | "upsert" | "delete" | "cursor_update";
+    phase:
+      | "plaid_sync"
+      | "upsert"
+      | "delete"
+      | "cursor_update"
+      | "pending_receipts_select"
+      | "transactions_select"
+      | "transaction_update"
+      | "pending_receipt_update";
     message: string;
   }>;
 };
@@ -114,7 +124,13 @@ export async function syncPlaidTransactionsForAccount(context: SyncContext): Pro
       account_id: account.id,
     });
 
-    return { upserted: 0, removed: 0, finalCursor: account.cursor, errors: [] };
+    return {
+      upserted: 0,
+      removed: 0,
+      receiptsMatched: 0,
+      finalCursor: account.cursor,
+      errors: [],
+    };
   }
 
   let hasMore = true;
@@ -224,7 +240,16 @@ export async function syncPlaidTransactionsForAccount(context: SyncContext): Pro
     });
   }
 
-  return { upserted: totalUpserted, removed: totalRemoved, finalCursor: cursor, errors };
+  const receiptMatchResult = await matchPendingReceiptsForUser(supabase, account.user_id);
+  errors.push(...(receiptMatchResult.errors as SyncResult["errors"]));
+
+  return {
+    upserted: totalUpserted,
+    removed: totalRemoved,
+    receiptsMatched: receiptMatchResult.matched,
+    finalCursor: cursor,
+    errors,
+  };
 }
 
 async function shouldAmazonBusinessSupersedePlaid(supabase: any, userId: string | null): Promise<boolean> {

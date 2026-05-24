@@ -32,3 +32,6 @@ verify_jwt = false
 
 [functions.sync-plaid-transactions]
 verify_jwt = false
+
+[functions.match-pending-receipts]
+verify_jwt = false

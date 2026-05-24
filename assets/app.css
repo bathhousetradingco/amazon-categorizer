@@ -109,6 +109,62 @@ font-size:16px;
   margin-top: 8px;
 }
 .receiptUploadInput { display: none; }
+.pendingReceiptPanel {
+  display: grid;
+  gap: 16px;
+}
+.pendingReceiptForm {
+  display: grid;
+  gap: 10px;
+}
+.pendingReceiptGrid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pendingReceiptFileLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed #7c3aed;
+  background: #f5f3ff;
+  color: #5b21b6;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pendingReceiptList {
+  display: grid;
+  gap: 10px;
+}
+.pendingReceiptItem {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-alt);
+}
+.pendingReceiptMeta {
+  display: grid;
+  gap: 2px;
+}
+.pendingReceiptMeta strong {
+  color: var(--text);
+}
+.pendingReceiptActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pendingReceiptActions button {
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+}
 .lineItemsPanel {
   margin-top: 0;
   background: var(--panel-alt);
@@ -853,6 +909,10 @@ margin-top:8px;
 }
 
 @media (max-width: 760px) {
+  .pendingReceiptGrid {
+    grid-template-columns: 1fr;
+  }
+
   .taxCrosswalkHeader {
     display: none;
   }

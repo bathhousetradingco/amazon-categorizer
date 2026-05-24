@@ -65,6 +65,7 @@ Deno.serve(async (req) => {
 
     let totalUpserted = 0;
     let totalRemoved = 0;
+    let totalReceiptsMatched = 0;
     let webhookRepairCount = 0;
     const webhookRepairErrors: Array<{ item_id: string; error: string }> = [];
 
@@ -114,6 +115,7 @@ Deno.serve(async (req) => {
 
       totalUpserted += result.upserted;
       totalRemoved += result.removed;
+      totalReceiptsMatched += result.receiptsMatched;
     }
 
     return new Response(
@@ -121,6 +123,7 @@ Deno.serve(async (req) => {
         success: true,
         inserted: totalUpserted,
         removed: totalRemoved,
+        receipts_matched: totalReceiptsMatched,
         reset_cursor: resetCursor,
         webhook_repairs: webhookRepairCount,
         webhook_repair_errors: webhookRepairErrors,
