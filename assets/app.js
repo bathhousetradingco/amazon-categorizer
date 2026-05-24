@@ -1730,7 +1730,7 @@ function openPendingReceiptsModal(options = {}){
         <div class="sectionLabel">Capture</div>
         <div class="pendingReceiptForm">
           <label class="pendingReceiptFileLabel" for="pendingReceiptFile">📸 Receipt Photo or File</label>
-          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment" onchange="updatePendingReceiptFileStatus()">
+          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="updatePendingReceiptFileStatus()">
           <div id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</div>
           <div class="pendingReceiptGrid">
             <label>
