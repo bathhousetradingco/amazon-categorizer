@@ -163,6 +163,20 @@ font-size:16px;
   border-radius: 10px;
   background: var(--panel-alt);
 }
+.pendingReceiptDisplay,
+.pendingReceiptEditForm {
+  display: grid;
+  gap: 10px;
+}
+.pendingReceiptEditForm {
+  display: none;
+}
+.pendingReceiptItem.isEditing .pendingReceiptDisplay {
+  display: none;
+}
+.pendingReceiptItem.isEditing .pendingReceiptEditForm {
+  display: grid;
+}
 .pendingReceiptMeta {
   display: grid;
   gap: 2px;
@@ -180,6 +194,15 @@ font-size:16px;
   padding: 8px 10px;
   border-radius: 999px;
   font-size: 12px;
+}
+.pendingReceiptEditActions {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pendingReceiptEditActions button {
+  min-height: 40px;
+  padding: 8px 10px;
 }
 .lineItemsPanel {
   margin-top: 0;

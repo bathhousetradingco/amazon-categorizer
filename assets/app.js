@@ -1720,6 +1720,22 @@ function parsePendingReceiptAmount(value){
   return Number.isFinite(amount) && amount > 0 ? amount : NaN;
 }
 
+function pendingReceiptElementId(value){
+  return String(value || "").replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function hasPendingReceiptAmount(value){
+  if(value === null || value === undefined) return false;
+  if(String(value).trim() === "") return false;
+  return Number.isFinite(Number(value));
+}
+
+function formatPendingReceiptAmountInput(value){
+  if(!hasPendingReceiptAmount(value)) return "";
+  const amount = Number(value);
+  return amount.toFixed(2);
+}
+
 function openPendingReceiptsModal(options = {}){
   modalTitle.innerText = "Receipt Inbox";
   const statusMessage = String(options.statusMessage || "").trim();
@@ -1743,7 +1759,7 @@ function openPendingReceiptsModal(options = {}){
             </label>
           </div>
           <label>
-            Merchant
+            Name / Merchant
             <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
           </label>
           <button id="pendingReceiptSaveBtn" class="category-btn" style="background:#7c3aed;margin-bottom:0;" onclick="savePendingReceipt()">Save Receipt</button>
@@ -1922,27 +1938,126 @@ async function renderPendingReceiptList(){
 
   list.innerHTML = rows.map((row) => {
     const merchant = escapeHtml(row.merchant_name || "Unknown merchant");
+    const merchantValue = escapeHtml(row.merchant_name || "");
     const date = escapeHtml(row.purchase_date || "No date");
-    const amount = Number.isFinite(Number(row.amount)) ? Utils.money(row.amount) : "No amount";
+    const dateValue = escapeHtml(row.purchase_date || "");
+    const amount = hasPendingReceiptAmount(row.amount) ? Utils.money(row.amount) : "No amount";
+    const amountValue = escapeHtml(formatPendingReceiptAmountInput(row.amount));
     const created = row.created_at ? new Date(row.created_at).toLocaleString() : "";
+    const rowDomId = pendingReceiptElementId(row.id);
     const attachButton = canAttachToCurrent
       ? `<button class="touchButton" style="background:#1565c0;color:white;" onclick="attachPendingReceiptToCurrentTransaction(${htmlJsString(row.id)})">Attach Current</button>`
       : "";
     return `
-      <div class="pendingReceiptItem">
-        <div class="pendingReceiptMeta">
-          <strong>${merchant}</strong>
-          <span>${date} - ${escapeHtml(amount)}</span>
-          ${created ? `<span>${escapeHtml(created)}</span>` : ""}
+      <div class="pendingReceiptItem" id="pendingReceiptItem-${rowDomId}">
+        <div class="pendingReceiptDisplay">
+          <div class="pendingReceiptMeta">
+            <strong>${merchant}</strong>
+            <span>${date} - ${escapeHtml(amount)}</span>
+            ${created ? `<span>${escapeHtml(created)}</span>` : ""}
+          </div>
+          <div class="pendingReceiptActions">
+            <button class="touchButton" style="background:#111827;color:white;" onclick="openPendingReceiptPreview(${htmlJsString(row.receipt_url)})">View</button>
+            <button class="touchButton" style="background:#4b5563;color:white;" onclick="openPendingReceiptEdit(${htmlJsString(row.id)})">Edit</button>
+            ${attachButton}
+            <button class="touchButton" style="background:#b91c1c;color:white;" onclick="deletePendingReceipt(${htmlJsString(row.id)})">Delete</button>
+          </div>
         </div>
-        <div class="pendingReceiptActions">
-          <button class="touchButton" style="background:#111827;color:white;" onclick="openPendingReceiptPreview(${htmlJsString(row.receipt_url)})">View</button>
-          ${attachButton}
-          <button class="touchButton" style="background:#b91c1c;color:white;" onclick="deletePendingReceipt(${htmlJsString(row.id)})">Delete</button>
-        </div>
+        <form class="pendingReceiptEditForm" onsubmit="savePendingReceiptEdits(event, ${htmlJsString(row.id)})">
+          <label>
+            Name
+            <input id="pendingReceiptEditMerchant-${rowDomId}" type="text" autocomplete="organization" value="${merchantValue}">
+          </label>
+          <div class="pendingReceiptGrid">
+            <label>
+              Date
+              <input id="pendingReceiptEditDate-${rowDomId}" type="date" value="${dateValue}">
+            </label>
+            <label>
+              Amount
+              <input id="pendingReceiptEditAmount-${rowDomId}" type="number" step="0.01" inputmode="decimal" placeholder="0.00" value="${amountValue}">
+            </label>
+          </div>
+          <div class="pendingReceiptEditActions">
+            <button id="pendingReceiptEditSave-${rowDomId}" class="touchButton" type="submit" style="background:#0f766e;color:white;">Save</button>
+            <button class="touchButton" type="button" style="background:#6b7280;color:white;" onclick="cancelPendingReceiptEdit(${htmlJsString(row.id)})">Cancel</button>
+          </div>
+          <div id="pendingReceiptEditStatus-${rowDomId}" class="small pendingReceiptStatus"></div>
+        </form>
       </div>
     `;
   }).join("");
+}
+
+function openPendingReceiptEdit(pendingReceiptId){
+  const rowDomId = pendingReceiptElementId(pendingReceiptId);
+  const item = document.getElementById(`pendingReceiptItem-${rowDomId}`);
+  if(!item) return;
+  item.classList.add("isEditing");
+  const input = document.getElementById(`pendingReceiptEditMerchant-${rowDomId}`);
+  if(input) input.focus();
+}
+
+function cancelPendingReceiptEdit(pendingReceiptId){
+  const rowDomId = pendingReceiptElementId(pendingReceiptId);
+  const item = document.getElementById(`pendingReceiptItem-${rowDomId}`);
+  if(item) item.classList.remove("isEditing");
+}
+
+function setPendingReceiptEditSaving(pendingReceiptId, isSaving, message = ""){
+  const rowDomId = pendingReceiptElementId(pendingReceiptId);
+  const saveBtn = document.getElementById(`pendingReceiptEditSave-${rowDomId}`);
+  const status = document.getElementById(`pendingReceiptEditStatus-${rowDomId}`);
+  if(saveBtn){
+    saveBtn.disabled = isSaving;
+    saveBtn.innerText = isSaving ? "Saving..." : "Save";
+  }
+  if(status) status.innerText = message;
+}
+
+async function savePendingReceiptEdits(event, pendingReceiptId){
+  event?.preventDefault?.();
+  const rowDomId = pendingReceiptElementId(pendingReceiptId);
+  const merchantName = String(document.getElementById(`pendingReceiptEditMerchant-${rowDomId}`)?.value || "").trim() || null;
+  const purchaseDate = String(document.getElementById(`pendingReceiptEditDate-${rowDomId}`)?.value || "").trim() || null;
+  const amount = parsePendingReceiptAmount(document.getElementById(`pendingReceiptEditAmount-${rowDomId}`)?.value);
+
+  if(Number.isNaN(amount)){
+    alert("Enter a valid receipt amount or leave it blank.");
+    return;
+  }
+
+  setPendingReceiptEditSaving(pendingReceiptId, true, "Saving receipt details...");
+
+  const { data: updatedRows, error } = await supabaseClient
+    .from("pending_receipts")
+    .update({
+      merchant_name: merchantName,
+      purchase_date: purchaseDate,
+      amount
+    })
+    .eq("id", pendingReceiptId)
+    .eq("status", "pending")
+    .select("id");
+
+  if(error || !Array.isArray(updatedRows) || updatedRows.length !== 1){
+    console.error("Pending receipt update failed", error);
+    alert("Unable to update that pending receipt.");
+    setPendingReceiptEditSaving(pendingReceiptId, false);
+    return;
+  }
+
+  setPendingReceiptEditSaving(pendingReceiptId, true, "Checking for a matching transaction...");
+  const matchResult = await matchPendingReceiptsNow({ silent: true });
+  if(matchResult.matched > 0){
+    await loadTransactions({ skipAmazonAutoSync: true });
+  }
+
+  openPendingReceiptsModal({
+    statusMessage: matchResult.matched > 0
+      ? "Receipt updated and matched to a transaction."
+      : "Receipt details updated."
+  });
 }
 
 async function openPendingReceiptPreview(receiptUrl){
