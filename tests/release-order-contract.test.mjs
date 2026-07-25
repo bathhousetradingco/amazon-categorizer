@@ -47,6 +47,18 @@ test("first production release defers incompatible revocations until Pages succe
   );
 });
 
+test("production release pins a CLI that supports noninteractive database pushes", () => {
+  assert.match(
+    workflow,
+    /uses: supabase\/setup-cli@v1\s+with:\s+version: 2\.109\.1/,
+  );
+
+  const noninteractivePushes = workflow.match(
+    /supabase db push --db-url "\$database_url" --yes/g,
+  ) || [];
+  assert.equal(noninteractivePushes.length, 2);
+});
+
 test("production release safely normalizes each database connection secret", () => {
   const compatibility = workflow.indexOf(
     "Apply backward-compatible database phase",

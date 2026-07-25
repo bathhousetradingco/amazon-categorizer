@@ -31,6 +31,8 @@ jobs:
           deno-version: v2.x
 
       - uses: supabase/setup-cli@v1
+        with:
+          version: 2.109.1
 
       - name: Validate complete release candidate
         run: ./scripts/validate.sh
