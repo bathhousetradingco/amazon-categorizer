@@ -4202,21 +4202,28 @@ function renderCategories(item = data[currentIndex] || {}, readiness = getReadin
   const receiptMutationPending = item.ReceiptMutationPending === true
     || isReceiptMutationInFlight(item);
   const receiptBusy = receiptVerificationPending || receiptMutationPending;
+  const categorySavePending = item.CategorySavePending === true
+    || String(item.id || "") === categorySaveTransactionId;
   const manuallyDeletable = isManuallyDeletableTransaction(item);
   const primaryTask = getPrimaryReviewTask(item, readiness, receiptBusy);
   const visibleIndexes = getVisibleIndexes();
   const visiblePosition = visibleIndexes.indexOf(currentIndex);
-  const previousDetails = div.querySelector("#transactionActionDetails");
   const itemKey = String(item.id || currentIndex);
-  const keepDetailsOpen = previousDetails?.open === true
-    && previousDetails.dataset.transactionId === itemKey;
   const receiptUploadInput = item.AccountingExcluded === true ? "" : `
     <input id="receiptUploadInput" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="attachReceipt(event)">
   `;
 
-  const receiptActions = item.AccountingExcluded === true ? "" : `
+  const receiptActions = item.AccountingExcluded === true ? `
     <section class="uiSection compactActionSection">
-      <div class="sectionLabel">Receipt</div>
+      <div class="sectionLabel">Receipt Actions</div>
+      <div class="receiptVerificationStatus pending">
+        Receipt linking is held until this Amazon item is reconciled to its bank charge.
+      </div>
+      <div class="small">Categorize the individual item now. It remains outside accounting totals and receipt readiness until reconciliation completes.</div>
+    </section>
+  ` : `
+    <section class="uiSection compactActionSection">
+      <div class="sectionLabel">Receipt Actions</div>
       <div class="receiptVerificationStatus ${receiptBusy ? "pending" : item.receipt_verified ? "verified" : item.receipt_url ? "pending" : "missing"}">
         ${receiptVerificationPending ? "Saving receipt verification…" : receiptMutationPending ? "Updating receipt…" : item.receipt_verified ? "✓ Receipt verified" : item.receipt_url ? "Receipt attached — verification pending" : "Receipt missing"}
       </div>
@@ -4231,46 +4238,47 @@ function renderCategories(item = data[currentIndex] || {}, readiness = getReadin
   `;
 
   div.innerHTML = `
-    <div class="workflowSection minimalReviewWorkflow">
-      <div class="navActionRow compactReviewNav" aria-label="Purchase navigation">
-        <button type="button" class="navBtn" onclick="goBack()" ${visiblePosition > 0 ? "" : "disabled"}>Back</button>
-        <button type="button" class="navBtn" onclick="goNext()" ${visiblePosition >= 0 && visiblePosition < visibleIndexes.length - 1 ? "" : "disabled"}>Next</button>
-      </div>
-
-      <section class="uiSection primaryReviewTask" aria-label="Next review task">
-        <div class="sectionLabel">Next task</div>
-        <strong>${escapeHtml(primaryTask.title)}</strong>
-        <p class="small">${escapeHtml(primaryTask.detail)}</p>
-        ${primaryTask.action}
+    <div class="workflowSection legacyReviewWorkflow">
+      <section class="uiSection">
+        <div class="sectionLabel">Navigation</div>
+        <div class="navActionRow compactReviewNav" aria-label="Purchase navigation">
+          <button type="button" class="navBtn" onclick="goBack()" ${visiblePosition > 0 ? "" : "disabled"}>⬅ Back</button>
+          <button type="button" class="navBtn" onclick="goNext()" ${visiblePosition >= 0 && visiblePosition < visibleIndexes.length - 1 ? "" : "disabled"}>Next ➡</button>
+        </div>
       </section>
 
-      <details id="transactionActionDetails" class="transactionActionDetails" data-transaction-id="${escapeHtml(itemKey)}"${keepDetailsOpen ? " open" : ""}>
-        <summary>Other purchase actions</summary>
-        <div class="secondaryPurchaseActions">
-          <section class="uiSection compactActionSection">
-            <div class="sectionLabel">Category</div>
-            <div class="middleActions categoryPickerActions">
-              <button type="button" class="category-btn" onclick="openCategoryModal()">Choose category</button>
-              <button type="button" class="category-btn" onclick="openSplitModal()">Split transaction</button>
-              <button type="button" class="secondaryActionBtn toolsBtn touchButton" onclick="askAI()">Ask AI</button>
-            </div>
-          </section>
-
-          ${receiptActions}
-
-          ${manuallyDeletable ? `
-            <section class="uiSection dangerZone compactActionSection">
-              <div class="sectionLabel">Manual purchase</div>
-              <button id="deleteTransactionBtn" class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()" ${transactionDeleteInFlight || receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${transactionDeleteInFlight ? "Deleting transaction…" : receiptMutationPending ? "Receipt busy…" : "Delete Manual Transaction"}</button>
-            </section>
-          ` : `
-            <section class="uiSection sourceManagedNotice compactActionSection" aria-label="Source-managed transaction">
-              <div class="sectionLabel">Source Managed</div>
-              <p>This purchase is maintained by ${escapeHtml(item.Source || "its connected source")}. Correct it at the source, then sync again.</p>
-            </section>
-          `}
+      <section class="uiSection compactActionSection">
+        <div class="sectionLabel">Categorization Actions</div>
+        <div class="middleActions categoryPickerActions">
+          <button type="button" class="category-btn legacyChooseCategoryButton" onclick="openCategoryModal()" ${categorySavePending ? "disabled aria-busy=\"true\"" : ""}>${categorySavePending ? "Saving Category…" : "Choose Category"}</button>
+          <button type="button" class="category-btn legacySplitButton" onclick="openSplitModal()" ${categorySavePending ? "disabled" : ""}>Split Transaction</button>
         </div>
-      </details>
+      </section>
+
+      <section class="uiSection compactActionSection">
+        <div class="sectionLabel">Tools</div>
+        <button type="button" class="secondaryActionBtn toolsBtn touchButton" onclick="askAI()">Ask AI</button>
+      </section>
+
+      ${receiptActions}
+
+      ${manuallyDeletable ? `
+        <section class="uiSection dangerZone compactActionSection">
+          <div class="sectionLabel">Danger Zone</div>
+          <button id="deleteTransactionBtn" class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()" ${transactionDeleteInFlight || receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${transactionDeleteInFlight ? "Deleting Transaction…" : receiptMutationPending ? "Receipt Busy…" : "Delete Manual Transaction"}</button>
+        </section>
+      ` : `
+        <section class="uiSection sourceManagedNotice compactActionSection" aria-label="Source-managed transaction">
+          <div class="sectionLabel">Source Managed</div>
+          <p>This purchase is maintained by ${escapeHtml(item.Source || "its connected source")}. Correct it at the source, then sync again.</p>
+        </section>
+      `}
+
+      <div id="transactionActionDetails" class="visuallyHidden" data-transaction-id="${escapeHtml(itemKey)}" aria-hidden="true" inert>
+        <strong>${escapeHtml(primaryTask.title)}</strong>
+        <span>${escapeHtml(primaryTask.detail)}</span>
+        ${primaryTask.action}
+      </div>
       ${receiptUploadInput}
     </div>
   `;

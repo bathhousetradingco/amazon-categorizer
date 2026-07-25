@@ -447,11 +447,17 @@ test("receipt capture is inline and manual attachment names and binds its target
   assert.match(attachSection, /p_transaction_id: item\.id/);
 });
 
-test("the iPhone shell exposes direct receipt, report-scope, and bottom-navigation hooks", () => {
+test("the restored single-page shell keeps current receipt and report hooks without visible tabs", () => {
   assert.match(indexHtml, /viewport-fit=cover/);
-  assert.match(indexHtml, /class="appTabs mobileBottomNav"/);
+  assert.match(indexHtml, /class="appTabs compatibilityTabs visuallyHidden"/);
+  assert.doesNotMatch(indexHtml, /class="appTabs mobileBottomNav"/);
+  assert.match(indexHtml, /class="appGrid"/);
+  assert.match(indexHtml, /class="mainColumn"/);
+  assert.match(indexHtml, /controlsCard integratedCard/);
+  assert.match(indexHtml, /totalsPanel stickyColumn/);
+  assert.match(indexHtml, /☰ Quick Actions/);
   assert.match(indexHtml, /id="pendingReceiptInlineContent"/);
-  assert.match(indexHtml, /id="pendingReceiptCapturePanel"[^>]+hidden/);
+  assert.match(indexHtml, /id="pendingReceiptCapturePanel"/);
   assert.match(indexHtml, /id="pendingReceiptFile"[^>]+capture="environment"/);
   assert.match(indexHtml, /id="pendingReceiptList"/);
   assert.match(indexHtml, /id="pendingReceiptInboxHeading"/);
@@ -461,12 +467,12 @@ test("the iPhone shell exposes direct receipt, report-scope, and bottom-navigati
   assert.match(indexHtml, /id="reviewQueueSummaryCompact"/);
   assert.match(indexHtml, /id="progressDetail"/);
   assert.match(indexHtml, /id="reviewFiltersBtn"[^>]+openReviewFiltersModal\(\)/);
-  assert.match(indexHtml, /class="compatibilityControls"[^>]+aria-hidden="true"[^>]+inert/);
+  assert.match(indexHtml, /class="visuallyHidden"[^>]+aria-hidden="true"[^>]+inert/);
   assert.match(
     appJs,
     /if\(requested === "receipts"\)\{[\s\S]*pendingReceiptDate[\s\S]*getTodayInputDate\(\)/,
   );
-  assert.match(indexHtml, /class="reportScopeEditBtn" onclick="openDateFilterModal\(\)"/);
+  assert.match(indexHtml, /id="reportScopeEditBtn"[^>]+onclick="openDateFilterModal\(\)"/);
   assert.doesNotMatch(indexHtml, /reportScopeEditBtn"[^>]+showAppView\('review'\)/);
   assert.match(appJs, /modalTitle\.innerText = "Book Period"/);
   assert.doesNotMatch(appJs, /current filter scope/i);
@@ -598,7 +604,7 @@ test("Review filters apply period and queue status together while reports remain
   assert.doesNotMatch(reportIndexesSection, /activeTransactionTypeFilter/);
 });
 
-test("each purchase presents one next task and keeps secondary actions discoverable", () => {
+test("each purchase restores the original action hierarchy while retaining guarded next-task logic", () => {
   const actionSection = sourceSection(
     appJs,
     "function getPrimaryReviewTask(item, readiness, receiptBusy)",
@@ -620,9 +626,14 @@ test("each purchase presents one next task and keeps secondary actions discovera
     actionSection,
     /function renderCategories\(item = data\[currentIndex\] \|\| \{\}, readiness = getReadinessAssessment\(item\)\)/,
   );
-  assert.match(actionSection, /<summary>Other purchase actions<\/summary>/);
-  assert.match(actionSection, /item\.AccountingExcluded === true \? ""/);
+  assert.match(actionSection, /class="workflowSection legacyReviewWorkflow"/);
+  assert.match(actionSection, />Navigation<\/div>/);
+  assert.match(actionSection, />Categorization Actions<\/div>/);
+  assert.match(actionSection, />Tools<\/div>/);
+  assert.match(actionSection, />Receipt Actions<\/div>/);
+  assert.match(actionSection, /Receipt linking is held until this Amazon item is reconciled/);
   assert.match(actionSection, /isManuallyDeletableTransaction\(item\)/);
+  assert.match(actionSection, /categorySavePending/);
   assert.match(actionSection, /openCategoryModal\(\)/);
   assert.match(actionSection, /openSplitModal\(\)/);
   assert.match(actionSection, /askAI\(\)/);

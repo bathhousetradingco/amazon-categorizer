@@ -7,348 +7,234 @@
 <title>Bathhouse Categorizer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%9B%81%3C/text%3E%3C/svg%3E">
 
-<link rel="stylesheet" href="assets/app.css?v=20260725-minimal-ui">
+<link rel="stylesheet" href="assets/app.css?v=20260725-original-ui">
 <script defer src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.8" integrity="sha384-Tve8O+C6PBzsIMK/IRCwHbi8fyEzXIlIs6OfVBZHubplwYhaQF/4Mzxqgg+pp/oy" crossorigin="anonymous"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" integrity="sha384-D/t0ZMqQW31H3az8ktEiNb39wyKnS82iFY52QPACM+IjKW3jDUhyIgh2PApRqJZs" crossorigin="anonymous"></script>
 <script defer src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js" integrity="sha384-7hwyYzxURfZMLwHgvEKrYEmM5tX+1DVWK5iDR4R69bOQeY90Q8B8n9Cobuyqybhw" crossorigin="anonymous"></script>
-<script defer src="assets/app-domain.js?v=20260725-minimal-ui"></script>
-<script defer src="assets/app.js?v=20260725-minimal-ui"></script>
+<script defer src="assets/app-domain.js?v=20260725-original-ui"></script>
+<script defer src="assets/app.js?v=20260725-original-ui"></script>
 </head>
 
 <body>
-<main class="appShell">
+<main class="appShell legacyAppShell">
   <div id="appStatus" class="visuallyHidden" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="appToast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <section id="authPanel" class="panel authPanel" aria-labelledby="loginTitle">
-    <header class="brandHeader authBrandHeader">
-      <div>
-        <div class="brandKicker">Bathhouse Trading Co.</div>
-        <h1>Receipt Categorizer</h1>
-        <p>Review purchases, attach receipts, and prepare cleaner bookkeeping reports.</p>
-      </div>
-    </header>
+  <header class="legacyAppHeader">
+    <h2>Bathhouse Categorizer</h2>
+  </header>
 
-    <div class="authIntro">
-      <span class="readinessChip">Secure workspace</span>
-      <h2 id="loginTitle">Sign in</h2>
-      <p>Use your Bathhouse account to access transaction and receipt records.</p>
-    </div>
+  <div class="legacyImportControl">
+    <label class="visuallyHidden" for="csvFile">Import transactions from CSV</label>
+    <input type="file" id="csvFile" class="fileInput" accept=".csv,text/csv" aria-describedby="csvImportHelp">
+    <p id="csvImportHelp" class="visuallyHidden">App-exported rows with a Transaction ID and split-detail rows are skipped so they cannot become duplicate purchases.</p>
+  </div>
+  <div id="mappingPanel" class="panel mappingPanel" style="display:none;"></div>
 
+  <section id="authPanel" class="panel authPanel legacyAuthPanel" aria-labelledby="loginTitle">
+    <h3 id="loginTitle">Login</h3>
     <form class="authForm" onsubmit="event.preventDefault(); login();">
-      <label for="loginEmail">Email address</label>
-      <input type="email" id="loginEmail" name="email" autocomplete="username" inputmode="email" required>
+      <label class="visuallyHidden" for="loginEmail">Email address</label>
+      <input type="email" id="loginEmail" name="email" autocomplete="username" inputmode="email" placeholder="Email" required>
 
-      <label for="loginPassword">Password</label>
-      <input type="password" id="loginPassword" name="password" autocomplete="current-password" required>
+      <label class="visuallyHidden" for="loginPassword">Password</label>
+      <input type="password" id="loginPassword" name="password" autocomplete="current-password" placeholder="Password" required>
 
       <button id="loginButton" type="submit" class="loginBtn">Login</button>
     </form>
   </section>
 
   <div id="app" style="display:none;">
-    <header class="authenticatedHeader">
-      <div class="compactBrandLockup">
-        <span class="compactBrandMark" aria-hidden="true">B</span>
-        <div>
-          <div class="brandKicker">Bathhouse tax workspace</div>
-          <h1>Purchase Categorizer</h1>
-        </div>
-      </div>
-    </header>
-
-    <nav class="appTabs mobileBottomNav" role="tablist" aria-label="Application views">
-      <button id="reviewTab" class="appTab isActive" type="button" role="tab" aria-selected="true" aria-controls="reviewView" tabindex="0" onclick="showAppView('review')">
-        <span class="appTabIcon" aria-hidden="true">✓</span>
-        <span>Categorize</span>
-      </button>
-      <button id="receiptsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="receiptsView" tabindex="-1" onclick="showAppView('receipts')">
-        <span class="appTabIcon" aria-hidden="true">▱</span>
-        <span>Receipts</span>
-      </button>
-      <button id="reportsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="reportsView" tabindex="-1" onclick="showAppView('reports')">
-        <span class="appTabIcon" aria-hidden="true">Σ</span>
-        <span>Reports</span>
-      </button>
-      <button id="sourcesTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="sourcesView" tabindex="-1" onclick="showAppView('sources')">
-        <span class="appTabIcon" aria-hidden="true">•••</span>
-        <span>More</span>
-      </button>
+    <nav class="appTabs compatibilityTabs visuallyHidden" role="tablist" aria-label="Application views">
+      <button id="reviewTab" class="appTab isActive" type="button" role="tab" aria-selected="true" aria-controls="reviewView" tabindex="0" onclick="showAppView('review')">Categorize</button>
+      <button id="receiptsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="receiptsView" tabindex="-1" onclick="showAppView('receipts')">Receipts</button>
+      <button id="reportsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="reportsView" tabindex="-1" onclick="showAppView('reports')">Reports</button>
+      <button id="sourcesTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="sourcesView" tabindex="-1" onclick="showAppView('sources')">More</button>
     </nav>
 
     <section id="reviewView" class="appView" role="tabpanel" aria-labelledby="reviewTab">
-      <div class="mainColumn">
-        <div class="panel minimalWorkbar" aria-label="Review controls">
-          <div class="workbarPosition">
-            <span id="positionIndicator" class="positionIndicator" aria-live="polite"></span>
-          </div>
-          <div id="reviewScopeSummary" class="reviewScopeSummary" aria-live="polite">Loading review scope…</div>
-          <div class="workbarActions">
-            <button id="searchBtn" class="workbarButton findButton" type="button" onclick="openSearchModal()">Find</button>
-            <button id="reviewFiltersBtn" class="workbarButton filterButton" type="button" onclick="openReviewFiltersModal()">Filters</button>
-          </div>
+      <div class="appGrid">
+        <div class="mainColumn">
+          <section class="panel appCard controlsCard integratedCard legacyNavigator" aria-labelledby="navigatorTitle">
+            <h3 id="navigatorTitle">Transaction Navigator</h3>
 
-          <div class="compatibilityControls" aria-hidden="true" inert>
-            <span id="dateFilterSummary" class="filterSummary">All dates</span>
-            <select id="transactionFilter" tabindex="-1" onchange="applyTransactionTypeFilter()">
-              <option value="all">All Transactions</option>
-              <option value="uncategorized">Show Only Uncategorized</option>
-              <option value="categorized">Show Only Categorized</option>
-              <option value="draft_split">Draft Splits</option>
-              <option value="needs_review">Needs Review</option>
-              <option value="unreconciled_source">Unreconciled Amazon Items</option>
-              <option value="export_ready">Export Ready</option>
-              <option value="with_receipt">Transactions with Receipt</option>
-              <option value="without_receipt">Transactions without Receipt</option>
-              <option value="receipt_unverified">Attached but Unverified Receipts</option>
-            </select>
-            <button id="dateFilterBtn" type="button" tabindex="-1" onclick="openDateFilterModal()">Period</button>
-            <button id="clearSearchBtn" type="button" tabindex="-1" style="display:none;" onclick="clearSearchFilter()">Clear search</button>
-            <button id="clearDateBtn" type="button" tabindex="-1" style="display:none;" onclick="clearDateFilter()">Reset scope</button>
-            <button id="quickActionsToggleBtn" type="button" tabindex="-1" onclick="toggleQuickActionsMenu()" aria-controls="quickActionsMenu" aria-expanded="false">Review tools</button>
+            <button id="searchBtn" class="category-btn legacySearchButton" type="button" onclick="openSearchModal()">🔎 Search</button>
+            <button id="clearSearchBtn" class="category-btn legacyClearSearchButton" type="button" style="display:none;" onclick="clearSearchFilter()">Clear Search Filter</button>
+
+            <button id="quickActionsToggleBtn" class="menuToggleBtn" type="button" onclick="toggleQuickActionsMenu()" aria-controls="quickActionsMenu" aria-expanded="false">☰ Quick Actions</button>
+
             <div id="quickActionsMenu" class="quickActionsMenu">
-              <button type="button" tabindex="-1" onclick="askAI()">Ask AI</button>
-            </div>
-          </div>
-        </div>
+              <button id="createTransactionBtn" class="category-btn legacyCreateButton" type="button" onclick="openCreateTransactionModal()">➕ Create Transaction</button>
+              <button class="category-btn legacyReceiptInboxButton" type="button" onclick="openPendingReceiptsModal()">📸 Receipt Inbox</button>
+              <button class="category-btn bankConnectBtn" type="button" onclick="connectBank()">🏦 Connect Bank</button>
+              <button class="category-btn syncBtn legacySyncButton" type="button" onclick="forcePlaidSync()">🔄 Sync Bank Now</button>
+              <button class="category-btn legacyTaxButton" type="button" onclick="openTaxCrosswalkModal()">Tax Crosswalk</button>
+              <button class="category-btn amazonConnectBtn legacyAmazonConnectButton" type="button" onclick="connectAmazonBusiness()">Amazon Business Connection</button>
 
-        <div id="transactionReviewPanel" class="panel appCard transactionCard minimalTransactionCard">
-          <section class="uiSection transactionHeaderSection">
-            <div class="sectionLabel">Current purchase</div>
-            <h3 id="cardTitle"></h3>
-            <div id="currentCategory" class="small"></div>
-            <div id="cardMeta" class="small"></div>
-          </section>
-
-          <div id="categoryButtons"></div>
-
-          <section id="lineItemsSection" class="uiSection lineItemsSection" hidden>
-            <div class="sectionLabel">Line items</div>
-            <div id="splitSummary" class="lineItemsPanel"></div>
-          </section>
-
-          <button id="resetSplitsBtn" class="resetSplitsBtn" type="button" onclick="resetSplits()" style="display:none;">
-            Reset splits
-          </button>
-        </div>
-
-        <details id="reviewQueueDisclosure" class="panel namedDisclosure reviewQueueDisclosure">
-          <summary>
-            <span>Review queue</span>
-            <span id="reviewQueueSummaryCompact" class="disclosureMeta" aria-live="polite">Loading…</span>
-          </summary>
-          <div class="reviewQueueBody">
-            <details id="progressDetail" class="nestedDisclosure progressDetail">
-              <summary>Export readiness</summary>
-              <div class="reviewProgress">
-                <div class="progress-bar-container">
-                  <div id="progressBar" class="progress-bar" role="progressbar" aria-label="Export readiness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+              <details class="amazonRangeDetails">
+                <summary>Optional Amazon history range</summary>
+                <p class="small"><strong>Amazon purchases stay item by item.</strong> Each order line is categorized by what was bought, not by date. The dates below only choose which order history to import.</p>
+                <div class="sourceRangeFields" aria-label="Optional Amazon Business history import range">
+                  <label for="amazonSyncStartDate">
+                    <span>Start date</span>
+                    <input type="date" id="amazonSyncStartDate">
+                  </label>
+                  <label for="amazonSyncEndDate">
+                    <span>End date</span>
+                    <input type="date" id="amazonSyncEndDate">
+                  </label>
                 </div>
-                <div id="progressText" class="small"></div>
-              </div>
-            </details>
-            <div id="reviewQueueSummary" class="queueSummary compactQueueSummary" aria-live="polite">
-              <div class="queueSummaryHeader">
-                <div>
-                  <span class="sectionLabel">Review queue</span>
-                  <strong>Loading transaction readiness…</strong>
-                </div>
-                <span class="readinessChip">Checking</span>
+              </details>
+
+              <button class="category-btn amazonSyncBtn legacyAmazonSyncButton" type="button" onclick="syncAmazonBusiness()">Sync Amazon Business</button>
+
+              <div class="legacyAccountActions">
+                <span id="authenticatedUser" class="small">Signed in</span>
+                <button type="button" class="logoutBtn" onclick="logout()">Log out</button>
               </div>
             </div>
-          </div>
-        </details>
+
+            <button id="dateFilterBtn" class="filterTriggerBtn" type="button" onclick="openDateFilterModal()">🗓 Date Filter</button>
+            <div id="dateFilterSummary" class="filterSummary">All dates</div>
+
+            <div class="filterGrid">
+              <label>
+                Transaction Type
+                <select id="transactionFilter" onchange="applyTransactionTypeFilter()">
+                  <option value="all">All Transactions</option>
+                  <option value="uncategorized">Show Only Uncategorized</option>
+                  <option value="categorized">Show Only Categorized</option>
+                  <option value="draft_split">Draft Splits</option>
+                  <option value="needs_review">Needs Review</option>
+                  <option value="unreconciled_source">Unreconciled Amazon Items</option>
+                  <option value="export_ready">Export Ready</option>
+                  <option value="with_receipt">Transactions with Receipt</option>
+                  <option value="without_receipt">Transactions without Receipt</option>
+                  <option value="receipt_unverified">Attached but Unverified Receipts</option>
+                </select>
+              </label>
+            </div>
+
+            <button id="clearDateBtn" class="category-btn legacyClearFiltersButton" type="button" style="display:none;" onclick="clearDateFilter()">Clear Filters</button>
+
+            <div class="progress-bar-container">
+              <div id="progressBar" class="progress-bar" role="progressbar" aria-label="Export readiness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+            </div>
+            <div id="positionIndicator" class="small legacyPositionIndicator" aria-live="polite"></div>
+            <div id="progressText" class="small"></div>
+
+            <div class="visuallyHidden" aria-hidden="true" inert>
+              <button id="reviewFiltersBtn" type="button" tabindex="-1" onclick="openReviewFiltersModal()">Review filters</button>
+              <div id="reviewScopeSummary">All transactions</div>
+              <details id="reviewQueueDisclosure">
+                <summary id="reviewQueueSummaryCompact">Review queue</summary>
+                <div id="reviewQueueSummary"></div>
+              </details>
+              <details id="progressDetail"><summary>Progress</summary></details>
+            </div>
+          </section>
+
+          <section id="transactionReviewPanel" class="panel appCard transactionCard integratedCard legacyTransactionCard">
+            <section class="uiSection transactionHeaderSection">
+              <div class="sectionLabel">Transaction Header</div>
+              <div id="currentCategory" class="small"></div>
+              <h3 id="cardTitle"></h3>
+              <div id="cardMeta" class="small"></div>
+            </section>
+
+            <div id="categoryButtons"></div>
+
+            <section id="lineItemsSection" class="uiSection" hidden>
+              <div class="sectionLabel">Line Items</div>
+              <div id="splitSummary" class="lineItemsPanel"></div>
+            </section>
+
+            <button id="resetSplitsBtn" class="resetSplitsBtn" type="button" onclick="resetSplits()" style="display:none;">Reset Splits</button>
+          </section>
+        </div>
+
+        <aside class="panel totalsPanel stickyColumn legacyTotalsPanel" aria-labelledby="totalsTitle">
+          <h4 id="totalsTitle">Totals &amp; Planning</h4>
+          <div id="reportScopeSummary" class="small reportScopeSummary" aria-live="polite">Loading period…</div>
+          <button id="reportScopeEditBtn" type="button" class="visuallyHidden" tabindex="-1" onclick="openDateFilterModal()">Edit report period</button>
+          <div id="totals"></div>
+
+          <details class="inventoryCogsCallout legacyCogsDisclosure">
+            <summary>Inventory and final COGS</summary>
+            <p>Inventory purchases are kept separate from current expenses. Final COGS still requires beginning inventory, ending inventory, and any other applicable costs.</p>
+          </details>
+
+          <button type="button" onclick="openQaReviewModal()" class="exportBtn legacyQaButton">Review QA</button>
+          <button type="button" onclick="exportExcel()" class="exportBtn">Export to Excel</button>
+        </aside>
       </div>
     </section>
 
-    <section id="receiptsView" class="appView" role="tabpanel" aria-labelledby="receiptsTab" hidden>
-      <header class="minimalPageHeader">
-        <div>
-          <span class="sectionLabel">Receipt inbox</span>
-          <h2>Receipts</h2>
-        </div>
-        <button type="button" class="primaryCompactButton" onclick="triggerReceiptFileInput('pendingReceiptFile')">Add receipt</button>
-      </header>
-
-      <div id="pendingReceiptInlineContent" class="pendingReceiptPanel minimalReceiptLayout">
-        <section id="pendingReceiptCapturePanel" class="panel pendingReceiptCapture" hidden>
-          <div class="compactSectionHeading">
-            <h3>New receipt</h3>
-            <span id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</span>
+    <section id="receiptsView" class="appView legacyReceiptView" role="tabpanel" aria-labelledby="receiptsTab" hidden>
+      <div class="legacyReceiptSheet">
+        <header class="legacyReceiptHeader">
+          <div>
+            <span class="sectionLabel">Receipt Inbox</span>
+            <h2>Receipts</h2>
           </div>
-          <div class="pendingReceiptForm">
-            <button type="button" class="pendingReceiptFileLabel" onclick="triggerReceiptFileInput('pendingReceiptFile')">Choose a different file</button>
-            <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment" onchange="updatePendingReceiptFileStatus()">
-            <details class="namedDisclosure receiptOptionalDetails">
-              <summary>
-                <span>Receipt details</span>
-                <span class="disclosureMeta">Optional</span>
-              </summary>
-              <div class="disclosureBody pendingReceiptGrid">
+          <div class="legacyReceiptHeaderActions">
+            <button type="button" class="legacyAddReceiptButton" onclick="triggerReceiptFileInput('pendingReceiptFile')">Add Receipt</button>
+            <button type="button" class="legacyBackButton" onclick="showAppView('review')">Back to Transactions</button>
+          </div>
+        </header>
+
+        <div id="pendingReceiptInlineContent" class="pendingReceiptPanel pendingReceiptInlinePanel">
+          <section id="pendingReceiptCapturePanel" class="panel pendingReceiptCapture">
+            <div class="panelHeading">
+              <div>
+                <span class="sectionLabel">Capture</span>
+                <h3>New Receipt</h3>
+              </div>
+              <span id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</span>
+            </div>
+
+            <div class="pendingReceiptForm">
+              <button type="button" class="pendingReceiptFileLabel" onclick="triggerReceiptFileInput('pendingReceiptFile')">📸 Receipt Photo or File</button>
+              <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" capture="environment" onchange="updatePendingReceiptFileStatus()">
+              <div class="pendingReceiptGrid">
                 <label>
-                  Purchase date
+                  Date
                   <input id="pendingReceiptDate" type="date">
                 </label>
                 <label>
                   Amount
                   <input id="pendingReceiptAmount" type="number" step="0.01" inputmode="decimal" placeholder="0.00">
                 </label>
-                <label class="fullWidthField">
-                  Merchant
-                  <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
-                </label>
               </div>
-            </details>
-            <button id="pendingReceiptSaveBtn" type="button" class="primaryCompactButton saveReceiptButton" onclick="savePendingReceipt()">Save receipt</button>
-            <div id="pendingReceiptSaveStatus" class="small pendingReceiptStatus" aria-live="polite"></div>
-          </div>
-        </section>
-
-        <section class="panel pendingReceiptInbox">
-          <div class="compactSectionHeading">
-            <h3 id="pendingReceiptInboxHeading">Unmatched receipts</h3>
-            <span class="small">Attach during purchase review</span>
-          </div>
-          <div id="pendingReceiptList" class="pendingReceiptList" aria-live="polite">
-            <div class="small">Loading receipts…</div>
-          </div>
-        </section>
-      </div>
-
-      <section id="unlinkedSourceReceiptPanel" class="panel unlinkedSourceReceiptPanel" hidden aria-live="polite"></section>
-    </section>
-
-    <section id="reportsView" class="appView" role="tabpanel" aria-labelledby="reportsTab" hidden>
-      <header class="minimalPageHeader reportHeader">
-        <div>
-          <span class="sectionLabel">Reports &amp; export</span>
-          <h2>Reports</h2>
-          <div id="reportScopeSummary" class="reportScopeSummary" aria-live="polite">Loading period…</div>
-        </div>
-        <button id="reportScopeEditBtn" type="button" class="reportScopeEditBtn" onclick="openDateFilterModal()">Period</button>
-      </header>
-
-      <div class="reportsGrid minimalReportsLayout">
-        <section class="panel totalsPanel flatTotalsSection">
-          <div class="compactSectionHeading">
-            <h3>Category totals</h3>
-          </div>
-          <div id="totals"></div>
-        </section>
-
-        <details class="inventoryCogsCallout inventoryCogsDisclosure namedDisclosure">
-          <summary>Inventory purchases are not current expenses</summary>
-          <div class="disclosureBody">
-            <p>Inventory purchases are tracked separately from expenses. They are used later to calculate cost of goods sold (COGS). The export includes a COGS worksheet, but its result remains provisional until beginning inventory, ending inventory, and other applicable costs are confirmed.</p>
-          </div>
-        </details>
-
-        <div class="reportActions">
-          <button type="button" onclick="openQaReviewModal()" class="exportBtn qaBtn">Review issues</button>
-          <button type="button" onclick="exportExcel()" class="exportBtn">Export to Excel</button>
-        </div>
-      </div>
-    </section>
-
-    <section id="sourcesView" class="appView" role="tabpanel" aria-labelledby="sourcesTab" hidden>
-      <header class="minimalPageHeader">
-        <div>
-          <span class="sectionLabel">Tools &amp; connections</span>
-          <h2>More</h2>
-        </div>
-      </header>
-
-      <div class="moreList">
-        <details class="panel namedDisclosure moreDisclosure">
-          <summary>
-            <span>New manual purchase</span>
-            <span class="disclosureMeta">Add one purchase</span>
-          </summary>
-          <div class="disclosureBody">
-            <p class="small">Enter a purchase that is not already available from an import or connected source.</p>
-            <button id="createTransactionBtn" type="button" class="primaryCompactButton fullWidthButton" onclick="openCreateTransactionModal()">Create purchase</button>
-          </div>
-        </details>
-
-        <details class="panel namedDisclosure moreDisclosure">
-          <summary>
-            <span>CSV import</span>
-            <span class="disclosureMeta">Transaction file</span>
-          </summary>
-          <div class="disclosureBody">
-          <label class="fileFieldLabel" for="csvFile">Choose a CSV file</label>
-          <input type="file" id="csvFile" class="fileInput" accept=".csv,text/csv">
-          <p class="small">Supports Date, Description or Vendor, Amount, and optional Category columns. App-exported rows with a Transaction ID and split-detail rows are deliberately skipped so they cannot become duplicate purchases.</p>
-          <div id="mappingPanel" class="mappingPanel" style="display:none;"></div>
-          </div>
-        </details>
-
-        <details class="panel namedDisclosure moreDisclosure">
-          <summary>
-            <span>Bank connection</span>
-            <span class="disclosureMeta">Plaid</span>
-          </summary>
-          <div class="disclosureBody">
-            <p class="small">Connect the business bank account or request a fresh transaction sync.</p>
-            <div class="sourceActions">
-              <button type="button" class="sourceActionBtn bankConnectBtn" onclick="connectBank()">Connect bank</button>
-              <button type="button" class="sourceActionBtn syncBtn" onclick="forcePlaidSync()">Sync bank now</button>
+              <label>
+                Name / Merchant
+                <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
+              </label>
+              <button id="pendingReceiptSaveBtn" type="button" class="category-btn legacyReceiptSaveButton" onclick="savePendingReceipt()">Save Receipt</button>
+              <div id="pendingReceiptSaveStatus" class="small pendingReceiptStatus" aria-live="polite"></div>
             </div>
-          </div>
-        </details>
+          </section>
 
-        <details class="panel namedDisclosure moreDisclosure amazonDisclosure">
-          <summary>
-            <span>Item-level Amazon import</span>
-            <span class="disclosureMeta">Categorized by item</span>
-          </summary>
-          <div class="disclosureBody">
-          <p class="small"><strong>Amazon purchases stay item by item.</strong> Each order line is categorized by what was bought—not by the date it was purchased. The dates below only choose which order history to import; the default is January 1 through today for the current UTC book year, and each request is limited to 366 days.</p>
-          <div class="historyRangeNotice">
-            <strong>Amazon history import range</strong>
-            <span>Changing this range only chooses which order history to import. It never groups or categorizes purchases by date.</span>
-          </div>
-          <div class="sourceRangeFields" aria-label="Optional Amazon Business history import range">
-            <label for="amazonSyncStartDate">
-              <span>History start date (optional)</span>
-              <input type="date" id="amazonSyncStartDate">
-            </label>
-            <label for="amazonSyncEndDate">
-              <span>History end date (optional)</span>
-              <input type="date" id="amazonSyncEndDate">
-            </label>
-          </div>
-          <div class="sourceActions">
-            <button type="button" class="sourceActionBtn amazonConnectBtn" onclick="connectAmazonBusiness()">Amazon Business Connection</button>
-            <button type="button" class="sourceActionBtn amazonSyncBtn" onclick="syncAmazonBusiness()">Sync Amazon Business</button>
-          </div>
-          </div>
-        </details>
+          <section class="panel pendingReceiptInbox">
+            <div class="panelHeading">
+              <div>
+                <span class="sectionLabel">Pending</span>
+                <h3 id="pendingReceiptInboxHeading">Unmatched Receipts</h3>
+              </div>
+            </div>
+            <div id="pendingReceiptList" class="pendingReceiptList" aria-live="polite">
+              <div class="small">Loading receipts…</div>
+            </div>
+          </section>
+        </div>
 
-        <details class="panel namedDisclosure moreDisclosure">
-          <summary>
-            <span>Tax category guide</span>
-            <span class="disclosureMeta">Treatment reference</span>
-          </summary>
-          <div class="disclosureBody">
-            <p class="small">Review how operating categories, inventory inputs, COGS, and accountant-review items flow into tax reporting.</p>
-            <button type="button" class="utilityActionBtn fullWidthButton" onclick="openTaxCrosswalkModal()">Open tax category guide</button>
-          </div>
-        </details>
-
-        <details class="panel namedDisclosure moreDisclosure accountDisclosure">
-          <summary>
-            <span>Account</span>
-            <span id="authenticatedUser" class="disclosureMeta">Signed in</span>
-          </summary>
-          <div class="disclosureBody">
-            <p class="small">Your signed-in Bathhouse account controls access to transaction and receipt records.</p>
-            <button type="button" class="logoutBtn utilityActionBtn fullWidthButton" onclick="logout()">Log out</button>
-          </div>
-        </details>
+        <section id="unlinkedSourceReceiptPanel" class="panel unlinkedSourceReceiptPanel" hidden aria-live="polite"></section>
       </div>
     </section>
+
+    <section id="reportsView" class="appView compatibilityView" role="tabpanel" aria-labelledby="reportsTab" hidden></section>
+    <section id="sourcesView" class="appView compatibilityView" role="tabpanel" aria-labelledby="sourcesTab" hidden></section>
   </div>
 
   <div id="modalOverlay" class="modalOverlay" aria-hidden="true">
@@ -359,6 +245,7 @@
       <button id="modalCloseBtn" class="modalClose" type="button" onclick="closeModal()" aria-label="Close dialog">Close</button>
     </div>
   </div>
+
   <div id="keypadOverlay" class="keypadOverlay" aria-hidden="true" onclick="handleKeypadBackdrop(event)">
     <div class="keypadSheet" role="dialog" aria-modal="true" aria-labelledby="keypadTitle" tabindex="-1">
       <div id="keypadTitle" class="small" style="margin-bottom:8px;font-weight:700;color:#172033;">Enter amount</div>
@@ -368,6 +255,5 @@
     </div>
   </div>
 </main>
-
 </body>
 </html>

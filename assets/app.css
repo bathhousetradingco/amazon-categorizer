@@ -3516,3 +3516,403 @@ margin-top:8px;
     max-width: 100%;
   }
 }
+
+/* Original single-page workspace restored over the current hardened app. */
+.legacyAppShell {
+  width: min(100%, 980px);
+  padding: 14px;
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.legacyAppHeader h2 {
+  margin: 4px 0 12px;
+  text-align: center;
+}
+
+.legacyImportControl .fileInput {
+  margin-bottom: 12px;
+}
+
+.legacyAuthPanel {
+  width: 100%;
+  max-width: none;
+  margin: 0 0 12px;
+  padding: 14px;
+}
+
+.legacyAuthPanel h3 {
+  margin-bottom: 12px;
+}
+
+.compatibilityTabs,
+.compatibilityView {
+  display: none !important;
+}
+
+.legacyAppShell .appGrid {
+  display: grid;
+  gap: 12px;
+}
+
+.legacyAppShell .mainColumn {
+  display: grid;
+  gap: 0;
+}
+
+.legacyAppShell .integratedCard {
+  margin-bottom: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.legacyAppShell .integratedCard:first-child {
+  border-top-left-radius: var(--radius);
+  border-top-right-radius: var(--radius);
+}
+
+.legacyAppShell .integratedCard:last-child {
+  border-top: 0;
+  border-bottom-right-radius: var(--radius);
+  border-bottom-left-radius: var(--radius);
+}
+
+.legacyNavigator h3,
+.legacyTotalsPanel h4 {
+  margin: 0 0 12px;
+}
+
+.legacyNavigator .category-btn {
+  margin-bottom: 8px;
+}
+
+.legacySearchButton {
+  background: #ff9800;
+  color: var(--text);
+}
+
+.legacyClearSearchButton,
+.legacyClearFiltersButton {
+  background: #c62828;
+  color: #fff;
+}
+
+.legacyCreateButton {
+  background: #1565c0;
+}
+
+.legacyReceiptInboxButton,
+.legacyReceiptSaveButton {
+  background: #7c3aed;
+}
+
+.legacyNavigator .bankConnectBtn {
+  background: #2e7d32;
+}
+
+.legacySyncButton {
+  background: #000;
+}
+
+.legacyTaxButton {
+  background: #0f766e;
+}
+
+.legacyAmazonConnectButton {
+  background: #374151;
+}
+
+.legacyAmazonSyncButton {
+  margin-bottom: 0 !important;
+  background: #92400e;
+}
+
+.legacyNavigator .filterSummary {
+  margin: 6px 0 8px;
+}
+
+.legacyNavigator .filterGrid {
+  grid-template-columns: 1fr;
+}
+
+.legacyNavigator .progress-bar-container {
+  margin-top: 12px;
+}
+
+.legacyPositionIndicator {
+  margin-top: 4px;
+}
+
+.amazonRangeDetails {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.amazonRangeDetails > summary {
+  min-height: 32px;
+  color: #374151;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.amazonRangeDetails p {
+  margin: 6px 0 8px;
+}
+
+.amazonRangeDetails .sourceRangeFields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.legacyAccountActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #d1d5db;
+}
+
+.legacyAccountActions #authenticatedUser {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legacyAccountActions .logoutBtn {
+  min-height: 36px;
+  flex: 0 0 auto;
+  padding: 7px 10px;
+}
+
+.legacyTransactionCard {
+  padding: 12px;
+}
+
+.legacyTransactionCard #cardTitle {
+  margin: 2px 0 0;
+}
+
+.legacyTransactionCard .primaryReviewTask {
+  display: none;
+}
+
+.legacyTransactionCard .transactionActionDetails {
+  border: 0;
+  background: transparent;
+}
+
+.legacyTransactionCard .transactionActionDetails > summary {
+  display: none;
+}
+
+.legacyTransactionCard .secondaryPurchaseActions {
+  display: grid !important;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  padding: 0;
+}
+
+.legacyTransactionCard .compactActionSection {
+  margin-top: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.legacyTransactionCard .compactActionSection.sourceManagedNotice {
+  padding: 10px;
+  border: 1px solid rgba(37, 99, 235, .25);
+  background: rgba(219, 234, 254, .45);
+}
+
+.legacyTransactionCard .compactActionSection .middleActions {
+  grid-template-columns: 1fr;
+}
+
+.legacyTransactionCard .compactActionSection .category-btn {
+  min-height: 44px;
+}
+
+.legacyTransactionCard .legacyChooseCategoryButton {
+  background: #1e3a8a;
+  color: #fff;
+}
+
+.legacyTransactionCard .legacySplitButton {
+  background: #ff9800;
+  color: var(--text);
+}
+
+.legacyTransactionCard .compactReviewNav .navBtn {
+  border: 0;
+  background: #444;
+  color: #fff;
+}
+
+.legacyTransactionCard .resetSplitsBtn {
+  width: 100%;
+  margin-top: 10px;
+  background: #c62828;
+  color: #fff;
+}
+
+.legacyTotalsPanel {
+  margin-bottom: 14px;
+}
+
+.legacyTotalsPanel .reportScopeSummary {
+  margin: -4px 0 10px;
+}
+
+.legacyCogsDisclosure {
+  margin: 12px 0;
+  padding: 8px 10px;
+  border: 1px solid #fcd34d;
+  border-radius: 10px;
+  background: #fffbeb;
+  color: #78350f;
+}
+
+.legacyCogsDisclosure > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.legacyCogsDisclosure p {
+  margin: 8px 0 0;
+  color: #78350f;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.legacyQaButton {
+  margin-top: 8px;
+  background: #92400e;
+}
+
+.legacyReceiptView {
+  position: fixed;
+  z-index: 850;
+  inset: 0;
+  padding: max(12px, env(safe-area-inset-top, 0px))
+    max(12px, env(safe-area-inset-right, 0px))
+    max(12px, env(safe-area-inset-bottom, 0px))
+    max(12px, env(safe-area-inset-left, 0px));
+  overflow-y: auto;
+  background: rgba(15, 23, 42, .52);
+}
+
+.legacyReceiptSheet {
+  width: min(100%, 760px);
+  min-height: min(720px, calc(100dvh - 24px));
+  margin: 0 auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, .24);
+}
+
+.legacyReceiptHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.legacyReceiptHeader h2 {
+  margin: 2px 0 0;
+}
+
+.legacyReceiptHeaderActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.legacyAddReceiptButton {
+  min-height: 40px;
+  background: #7c3aed;
+  color: #fff;
+}
+
+.legacyBackButton {
+  min-height: 40px;
+  background: #374151;
+  color: #fff;
+}
+
+.legacyReceiptView .pendingReceiptInlinePanel {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.legacyReceiptView .pendingReceiptCapture,
+.legacyReceiptView .pendingReceiptInbox {
+  margin-bottom: 12px;
+}
+
+.legacyReceiptSaveButton {
+  margin-bottom: 0;
+}
+
+.modalClose {
+  border: 0;
+  background: #c62828;
+  color: #fff;
+}
+
+@media (min-width: 900px) {
+  .legacyAppShell .appGrid {
+    grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
+    align-items: start;
+  }
+
+  .legacyAppShell .stickyColumn {
+    position: sticky;
+    top: 14px;
+  }
+}
+
+@media (max-width: 760px) {
+  .legacyAppShell {
+    padding-top: max(8px, env(safe-area-inset-top, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .legacyReceiptSheet {
+    min-height: calc(100dvh - 24px);
+    padding: 10px;
+  }
+
+  .legacyReceiptHeader {
+    align-items: flex-start;
+  }
+
+  .legacyReceiptHeaderActions {
+    max-width: 58%;
+    flex-direction: column;
+  }
+
+  .legacyBackButton,
+  .legacyAddReceiptButton {
+    width: 100%;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+
+  .amazonRangeDetails .sourceRangeFields {
+    grid-template-columns: 1fr;
+  }
+}
