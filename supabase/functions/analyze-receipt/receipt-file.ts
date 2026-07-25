@@ -1,6 +1,14 @@
-export function inferReceiptMimeType(receiptPath: string, contentType?: string | null): string {
+export const MAX_RECEIPT_FILE_BYTES = 8 * 1024 * 1024;
+export const MAX_RECEIPT_PDF_PAGES = 12;
+
+export function inferReceiptMimeType(
+  receiptPath: string,
+  contentType?: string | null,
+): string {
   const normalizedContentType = normalizeReceiptMimeType(contentType);
-  if (isSupportedReceiptMimeType(normalizedContentType)) return normalizedContentType;
+  if (isSupportedReceiptMimeType(normalizedContentType)) {
+    return normalizedContentType;
+  }
 
   const normalizedPath = String(receiptPath || "").toLowerCase();
   if (/\.pdf(?:$|[?#])/.test(normalizedPath)) return "application/pdf";
@@ -12,12 +20,18 @@ export function inferReceiptMimeType(receiptPath: string, contentType?: string |
   return "image/jpeg";
 }
 
-export function isPdfReceipt(receiptPath: string, contentType?: string | null): boolean {
+export function isPdfReceipt(
+  receiptPath: string,
+  contentType?: string | null,
+): boolean {
   return inferReceiptMimeType(receiptPath, contentType) === "application/pdf";
 }
 
 export function sniffReceiptMimeType(bytes: Uint8Array): string {
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+  if (
+    bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  ) {
     return "image/jpeg";
   }
 
@@ -39,7 +53,10 @@ export function sniffReceiptMimeType(bytes: Uint8Array): string {
     return "image/gif";
   }
 
-  if (bytes.length >= 12 && startsWithAscii(bytes.subarray(0, 4), "RIFF") && startsWithAscii(bytes.subarray(8, 12), "WEBP")) {
+  if (
+    bytes.length >= 12 && startsWithAscii(bytes.subarray(0, 4), "RIFF") &&
+    startsWithAscii(bytes.subarray(8, 12), "WEBP")
+  ) {
     return "image/webp";
   }
 
@@ -54,8 +71,11 @@ export function sniffReceiptMimeType(bytes: Uint8Array): string {
   return "";
 }
 
-export function unwrapStoredDataUrl(bytes: Uint8Array): { bytes: Uint8Array; mimeType: string } | null {
-  const prefix = decodeAscii(bytes.subarray(0, Math.min(bytes.length, 64))).trimStart();
+export function unwrapStoredDataUrl(
+  bytes: Uint8Array,
+): { bytes: Uint8Array; mimeType: string } | null {
+  const prefix = decodeAscii(bytes.subarray(0, Math.min(bytes.length, 64)))
+    .trimStart();
   if (!prefix.toLowerCase().startsWith("data:")) return null;
 
   const text = new TextDecoder().decode(bytes);
@@ -104,6 +124,16 @@ export function extractFilename(path: string): string {
   return parts[parts.length - 1] || "";
 }
 
+export function estimatePdfPageCount(bytes: Uint8Array): number {
+  if (!startsWithAscii(bytes, "%PDF-")) return 0;
+  const text = new TextDecoder("latin1").decode(bytes);
+  const pageObjects = text.match(/\/Type\s*\/Page\b/g)?.length || 0;
+  const declaredCounts = [...text.matchAll(/\/Count\s+(\d+)/g)]
+    .map((match) => Number(match[1]))
+    .filter((value) => Number.isSafeInteger(value) && value >= 0);
+  return Math.max(pageObjects, ...declaredCounts, 0);
+}
+
 function normalizeReceiptMimeType(value?: string | null): string {
   return String(value || "").split(";")[0].trim().toLowerCase();
 }
@@ -125,8 +155,11 @@ function decodeAscii(bytes: Uint8Array): string {
 }
 
 function isHeifFamilyImage(bytes: Uint8Array): boolean {
-  if (bytes.length < 12 || !startsWithAscii(bytes.subarray(4, 8), "ftyp")) return false;
-  const header = decodeAscii(bytes.subarray(8, Math.min(bytes.length, 64))).toLowerCase();
+  if (bytes.length < 12 || !startsWithAscii(bytes.subarray(4, 8), "ftyp")) {
+    return false;
+  }
+  const header = decodeAscii(bytes.subarray(8, Math.min(bytes.length, 64)))
+    .toLowerCase();
   return [
     "heic",
     "heix",

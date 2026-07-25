@@ -5,6 +5,7 @@ import {
   buildAmazonBusinessAuthorizeUrl,
   getAmazonBusinessEndpoint,
   normalizeAmazonBusinessMarketplaceRegion,
+  normalizeAmazonBusinessOrderStatus,
   normalizeAmazonBusinessRegion,
   normalizeAmazonOrderLineItem,
   type NormalizedAmazonOrderLineItem,
@@ -143,6 +144,54 @@ Deno.test("normalizeAmazonOrderLineItem extracts nested Reporting API fields", (
   assertEquals(normalized.currency, "USD");
 });
 
+Deno.test("official OrderReport status uses the nested order metadata id", () => {
+  assertEquals(
+    normalizeAmazonBusinessOrderStatus({
+      orderMetadata: {
+        orderId: "112-3456789-0123456",
+      },
+      orderStatus: "SHIPPED",
+    }),
+    {
+      order_id: "112-3456789-0123456",
+      order_status: "SHIPPED",
+    },
+  );
+});
+
+Deno.test("official Reporting API charges use NET_TOTAL rather than SUBTOTAL", () => {
+  const normalized = normalizeAmazonOrderLineItem({
+    orderMetadata: {
+      orderDate: { date: "2025-04-11T00:00:00Z" },
+      orderId: "112-3456789-0123456",
+    },
+    orderLineItemId: "1",
+    charges: [
+      {
+        type: "SUBTOTAL",
+        amount: { currencyCode: "USD", amount: 499.95 },
+      },
+      {
+        type: "PROMOTION",
+        amount: { currencyCode: "USD", amount: -25 },
+      },
+      {
+        type: "TAX",
+        amount: { currencyCode: "USD", amount: 37.5 },
+      },
+      {
+        type: "NET_TOTAL",
+        amount: { currencyCode: "USD", amount: 512.45 },
+      },
+    ],
+  });
+
+  assertEquals(normalized.item_subtotal, 499.95);
+  assertEquals(normalized.item_tax, 37.5);
+  assertEquals(normalized.item_total, 512.45);
+  assertEquals(amazonBusinessLineItemAmount(normalized), 512.45);
+});
+
 Deno.test("normalizeAmazonOrderLineItem builds stable fallback keys when Amazon omits line IDs", () => {
   const raw = {
     orderMetadata: {
@@ -181,23 +230,63 @@ Deno.test("amazonBusinessLineItemSupersedeReason detects canceled order lines", 
 
 Deno.test("amazonBusinessLineItemSupersedeReason detects zero-dollar order lines", () => {
   assertEquals(
-    amazonBusinessLineItemSupersedeReason(lineItem({ item_total: 0 })),
+    amazonBusinessLineItemSupersedeReason(
+      lineItem({ order_status: "CLOSED", item_total: 0 }),
+    ),
     "zero_amount",
   );
   assertEquals(
     amazonBusinessLineItemSupersedeReason(
-      lineItem({ item_total: null, item_subtotal: 0, item_tax: 0 }),
+      lineItem({
+        order_status: "CLOSED",
+        item_total: null,
+        item_subtotal: 0,
+        item_tax: 0,
+      }),
     ),
     "zero_amount",
   );
 });
 
-Deno.test("amazonBusinessLineItemSupersedeReason leaves active positive lines visible", () => {
+Deno.test("amazonBusinessLineItemSupersedeReason leaves finalized positive lines visible", () => {
   assertEquals(
     amazonBusinessLineItemSupersedeReason(
-      lineItem({ order_status: "SHIPPED", item_total: 13.57 }),
+      lineItem({ order_status: "CLOSED", item_total: 13.57 }),
     ),
     null,
+  );
+});
+
+Deno.test("amazonBusinessLineItemSupersedeReason quarantines every official nonfinal status", () => {
+  for (
+    const status of [
+      "PENDING_APPROVAL",
+      "PAYMENT_CONFIRMED",
+      "PENDING_FULFILLMENT",
+      "PENDING",
+    ]
+  ) {
+    assertEquals(
+      amazonBusinessLineItemSupersedeReason(
+        lineItem({ order_status: status, item_total: 13.57 }),
+      ),
+      "nonfinal_status",
+    );
+  }
+});
+
+Deno.test("amazonBusinessLineItemSupersedeReason quarantines unknown order status", () => {
+  assertEquals(
+    amazonBusinessLineItemSupersedeReason(
+      lineItem({ order_status: null, item_total: 13.57 }),
+    ),
+    "unknown_status",
+  );
+  assertEquals(
+    amazonBusinessLineItemSupersedeReason(
+      lineItem({ order_status: "UNRECOGNIZED", item_total: 13.57 }),
+    ),
+    "unknown_status",
   );
 });
 

@@ -2,14 +2,15 @@ import { assertEquals } from "jsr:@std/assert";
 import {
   buildReceiptLabelMap,
   buildSamsClubSearchQuery,
-  isPlausibleSamsClubMatch,
-  isSamsClubSearchSource,
-  isSearchableSamsClubReceiptLabel,
   chooseBestCacheRows,
+  chooseVerifiedLookupRows,
   extractSamsClubCatalogSearchResolution,
   extractSamsClubDirectSearchResolution,
   extractSamsClubProductPageName,
   extractSamsClubSearchResult,
+  isPlausibleSamsClubMatch,
+  isSamsClubSearchSource,
+  isSearchableSamsClubReceiptLabel,
   normalizeSamsClubProductTitle,
   resolveProductNames,
 } from "./product-name-resolver.ts";
@@ -74,7 +75,9 @@ Deno.test("chooseBestCacheRows prefers the freshest clean cache row per normaliz
 
 Deno.test("resolveProductNames uses built-in verified Sam's lookup for cane sugar", async () => {
   const serviceClient = buildLookupStubClient();
-  const resolved = await resolveProductNames(serviceClient, "sams_club", ["980066417"], [
+  const resolved = await resolveProductNames(serviceClient, "sams_club", [
+    "980066417",
+  ], [
     {
       product_number: "980066417",
       quantity: 1,
@@ -94,7 +97,9 @@ Deno.test("resolveProductNames uses built-in verified Sam's lookup for cane suga
 
 Deno.test("resolveProductNames preserves synthetic misc receipt line identifiers", async () => {
   const serviceClient = buildLookupStubClient();
-  const resolved = await resolveProductNames(serviceClient, "misc", ["model-line-1"], [
+  const resolved = await resolveProductNames(serviceClient, "misc", [
+    "model-line-1",
+  ], [
     {
       product_number: "model-line-1",
       identifier_type: "unknown",
@@ -113,6 +118,67 @@ Deno.test("resolveProductNames preserves synthetic misc receipt line identifiers
   });
 });
 
+Deno.test("owned verified product names override canonical rows without crossing users", async () => {
+  const expectedUserId = "11111111-1111-4111-8111-111111111111";
+  const serviceClient = buildOwnedLookupStubClient(expectedUserId);
+  const resolved = await resolveProductNames(
+    serviceClient,
+    "walmart",
+    ["00012345"],
+    [{
+      product_number: "00012345",
+      quantity: 1,
+      unit_price: 12.34,
+      total_price: 12.34,
+      receipt_label: "SHORT LABEL",
+    }],
+    expectedUserId,
+  );
+
+  assertEquals(resolved["12345"], {
+    product_name: "My privately confirmed product",
+    source: "verified_lookup",
+    confidence: "high",
+    receipt_label: "SHORT LABEL",
+  });
+});
+
+Deno.test("verified lookup precedence is owned exact, owned any, canonical exact, canonical any", () => {
+  const canonicalRows = [
+    {
+      merchant: "any",
+      item_number: "12345",
+      product_name: "Canonical fallback",
+    },
+    {
+      merchant: "walmart",
+      item_number: "12345",
+      product_name: "Canonical exact",
+    },
+  ];
+
+  assertEquals(
+    chooseVerifiedLookupRows(canonicalRows, [], "walmart").get("12345"),
+    "Canonical exact",
+  );
+  assertEquals(
+    chooseVerifiedLookupRows(canonicalRows, [{
+      merchant: "any",
+      item_number: "12345",
+      product_name: "Owned fallback",
+    }], "walmart").get("12345"),
+    "Owned fallback",
+  );
+  assertEquals(
+    chooseVerifiedLookupRows(canonicalRows, [{
+      merchant: "walmart",
+      item_number: "12345",
+      product_name: "Owned exact",
+    }], "walmart").get("12345"),
+    "Owned exact",
+  );
+});
+
 Deno.test("buildSamsClubSearchQuery expands abbreviated Sam's receipt labels", () => {
   assertEquals(
     buildSamsClubSearchQuery("990008301", "FG 40.3OZ B"),
@@ -123,7 +189,7 @@ Deno.test("buildSamsClubSearchQuery expands abbreviated Sam's receipt labels", (
 Deno.test("buildSamsClubSearchQuery expands Sam's shorthand for coffee filters", () => {
   assertEquals(
     buildSamsClubSearchQuery("990012260", "IYC 4 CF 40"),
-    'site:samsclub.com 990012260 If You Care #4 Coffee Filters 400 ct',
+    "site:samsclub.com 990012260 If You Care #4 Coffee Filters 400 ct",
   );
 });
 
@@ -145,7 +211,8 @@ Deno.test("extractSamsClubSearchResult parses a DuckDuckGo result title and url"
 
   assertEquals(extractSamsClubSearchResult(html), {
     product_name: "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
-    source_url: "https://www.samsclub.com/p/folgers-dark-roast-ground-coffee-black-silk-40-3-oz/prod123",
+    source_url:
+      "https://www.samsclub.com/p/folgers-dark-roast-ground-coffee-black-silk-40-3-oz/prod123",
     provider: "duckduckgo_samsclub",
   });
 });
@@ -163,9 +230,22 @@ Deno.test("isSearchableSamsClubReceiptLabel accepts distinctive Sam's receipt sh
 });
 
 Deno.test("isSamsClubSearchSource requires Sam's Club source evidence", () => {
-  assertEquals(isSamsClubSearchSource("Sam's Club", "Folgers Coffee", ""), true);
-  assertEquals(isSamsClubSearchSource("", "Folgers Coffee | Sam's Club", ""), true);
-  assertEquals(isSamsClubSearchSource("Amazon", "Folgers Coffee", "https://www.amazon.com/item"), false);
+  assertEquals(
+    isSamsClubSearchSource("Sam's Club", "Folgers Coffee", ""),
+    true,
+  );
+  assertEquals(
+    isSamsClubSearchSource("", "Folgers Coffee | Sam's Club", ""),
+    true,
+  );
+  assertEquals(
+    isSamsClubSearchSource(
+      "Amazon",
+      "Folgers Coffee",
+      "https://www.amazon.com/item",
+    ),
+    false,
+  );
 });
 
 Deno.test("extractSamsClubDirectSearchResolution resolves exact item ids from Sam's hydrated search data", () => {
@@ -193,11 +273,15 @@ Deno.test("extractSamsClubDirectSearchResolution resolves exact item ids from Sa
     </html>
   `;
 
-  assertEquals(extractSamsClubDirectSearchResolution(html, "0990395985", "MM AVO OIL"), {
-    product_name: "Member's Mark Avocado Oil Glass Bottle, 34 fl. oz.",
-    source_url: "https://www.samsclub.com/ip/members-mark-avocado-oil-glass-bottle-34-fl-oz/17133350002",
-    provider: "samsclub_direct",
-  });
+  assertEquals(
+    extractSamsClubDirectSearchResolution(html, "0990395985", "MM AVO OIL"),
+    {
+      product_name: "Member's Mark Avocado Oil Glass Bottle, 34 fl. oz.",
+      source_url:
+        "https://www.samsclub.com/ip/members-mark-avocado-oil-glass-bottle-34-fl-oz/17133350002",
+      provider: "samsclub_direct",
+    },
+  );
 });
 
 Deno.test("extractSamsClubDirectSearchResolution prefers exact item id over plausible nearby products", () => {
@@ -230,11 +314,15 @@ Deno.test("extractSamsClubDirectSearchResolution prefers exact item id over plau
     </html>
   `;
 
-  assertEquals(extractSamsClubDirectSearchResolution(html, "980066417", "MM 25 SUGAR"), {
-    product_name: "Member's Mark Premium Cane Sugar, 25 lbs.",
-    source_url: "https://www.samsclub.com/ip/members-mark-premium-cane-sugar-25-lbs/prod222",
-    provider: "samsclub_direct",
-  });
+  assertEquals(
+    extractSamsClubDirectSearchResolution(html, "980066417", "MM 25 SUGAR"),
+    {
+      product_name: "Member's Mark Premium Cane Sugar, 25 lbs.",
+      source_url:
+        "https://www.samsclub.com/ip/members-mark-premium-cane-sugar-25-lbs/prod222",
+      provider: "samsclub_direct",
+    },
+  );
 });
 
 Deno.test("extractSamsClubDirectSearchResolution resolves direct product pages that include item number", () => {
@@ -250,11 +338,15 @@ Deno.test("extractSamsClubDirectSearchResolution resolves direct product pages t
     </html>
   `;
 
-  assertEquals(extractSamsClubDirectSearchResolution(html, "990395985", "MM AVO OIL"), {
-    product_name: "Member's Mark Avocado Oil Glass Bottle, 34 fl. oz.",
-    source_url: "https://www.samsclub.com/ip/members-mark-avocado-oil-glass-bottle-34-fl-oz/17133350002",
-    provider: "samsclub_direct",
-  });
+  assertEquals(
+    extractSamsClubDirectSearchResolution(html, "990395985", "MM AVO OIL"),
+    {
+      product_name: "Member's Mark Avocado Oil Glass Bottle, 34 fl. oz.",
+      source_url:
+        "https://www.samsclub.com/ip/members-mark-avocado-oil-glass-bottle-34-fl-oz/17133350002",
+      provider: "samsclub_direct",
+    },
+  );
 });
 
 Deno.test("extractSamsClubCatalogSearchResolution prefers exact item ids from catalog API payloads", () => {
@@ -266,22 +358,32 @@ Deno.test("extractSamsClubCatalogSearchResolution prefers exact item ids from ca
       variantItems: [
         {
           variantItemId: "990008301",
-          variantItemName: "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
+          variantItemName:
+            "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
         },
       ],
     },
   ];
 
-  assertEquals(extractSamsClubCatalogSearchResolution(payload, "990008301", "FG 40.3OZ B"), {
-    product_name: "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
-    source_url: "https://www.samsclub.com/p/tv/prod1",
-    provider: "sams_ads_catalog",
-  });
+  assertEquals(
+    extractSamsClubCatalogSearchResolution(payload, "990008301", "FG 40.3OZ B"),
+    {
+      product_name: "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
+      source_url: "https://www.samsclub.com/p/tv/prod1",
+      provider: "sams_ads_catalog",
+    },
+  );
 });
 
 Deno.test("extractSamsClubCatalogSearchResolution rejects non-exact unrelated catalog names", () => {
-  const payload = [{ itemId: "111111111", itemName: "Member's Mark Women's Favorite Soft Full-Zip Jacket" }];
-  assertEquals(extractSamsClubCatalogSearchResolution(payload, "222222222", "MM PURE OO"), null);
+  const payload = [{
+    itemId: "111111111",
+    itemName: "Member's Mark Women's Favorite Soft Full-Zip Jacket",
+  }];
+  assertEquals(
+    extractSamsClubCatalogSearchResolution(payload, "222222222", "MM PURE OO"),
+    null,
+  );
 });
 
 Deno.test("extractSamsClubProductPageName reads product JSON-LD before title fallback", () => {
@@ -304,28 +406,39 @@ Deno.test("extractSamsClubProductPageName reads product JSON-LD before title fal
 
 Deno.test("normalizeSamsClubProductTitle removes Sam's title suffixes", () => {
   assertEquals(
-    normalizeSamsClubProductTitle("Sharpie Permanent Markers, 24 Count | Sam's Club"),
+    normalizeSamsClubProductTitle(
+      "Sharpie Permanent Markers, 24 Count | Sam's Club",
+    ),
     "Sharpie Permanent Markers, 24 Count",
   );
 });
 
 Deno.test("isPlausibleSamsClubMatch accepts meaningful Sam's title expansions", () => {
   assertEquals(
-    isPlausibleSamsClubMatch("FG 40.3OZ B", "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz."),
+    isPlausibleSamsClubMatch(
+      "FG 40.3OZ B",
+      "Folgers Dark Roast Ground Coffee, Black Silk, 40.3 oz.",
+    ),
     true,
   );
 });
 
 Deno.test("isPlausibleSamsClubMatch rejects unrelated search hits", () => {
   assertEquals(
-    isPlausibleSamsClubMatch("MM 25 SUGAR", "Meow Mix, Original Choice Flavor Adult Dry Cat Food"),
+    isPlausibleSamsClubMatch(
+      "MM 25 SUGAR",
+      "Meow Mix, Original Choice Flavor Adult Dry Cat Food",
+    ),
     false,
   );
 });
 
 Deno.test("isPlausibleSamsClubMatch rejects brand-only overlap", () => {
   assertEquals(
-    isPlausibleSamsClubMatch("MM PURE OO", "Member's Mark Women's Favorite Soft Full-Zip Jacket"),
+    isPlausibleSamsClubMatch(
+      "MM PURE OO",
+      "Member's Mark Women's Favorite Soft Full-Zip Jacket",
+    ),
     false,
   );
 });
@@ -356,6 +469,66 @@ function buildLookupStubClient() {
           };
         },
       };
+    },
+  };
+}
+
+function buildOwnedLookupStubClient(expectedUserId: string) {
+  return {
+    from(table: string) {
+      if (table === "product_lookup") {
+        return {
+          select() {
+            return {
+              in() {
+                return {
+                  in() {
+                    return Promise.resolve({
+                      data: [{
+                        merchant: "walmart",
+                        item_number: "12345",
+                        product_name: "Canonical product",
+                      }],
+                      error: null,
+                    });
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+
+      if (table === "product_lookup_user_overrides") {
+        return {
+          select() {
+            return {
+              eq(column: string, value: string) {
+                assertEquals(column, "user_id");
+                assertEquals(value, expectedUserId);
+                return {
+                  in() {
+                    return {
+                      in() {
+                        return Promise.resolve({
+                          data: [{
+                            merchant: "walmart",
+                            item_number: "12345",
+                            product_name: "My privately confirmed product",
+                          }],
+                          error: null,
+                        });
+                      },
+                    };
+                  },
+                };
+              },
+            };
+          },
+        };
+      }
+
+      throw new Error(`Unexpected lookup table: ${table}`);
     },
   };
 }

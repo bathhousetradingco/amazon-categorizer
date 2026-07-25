@@ -51,11 +51,26 @@ Deno.test("buildAskAiPrompt includes transaction and receipt context", () => {
   assertMatch(prompt, /deduction_status/);
   assertMatch(prompt, /paper plates, cups, napkins/);
   assertMatch(prompt, /all available categories/);
-  assertMatch(prompt, /tax year 2026/);
+  assertMatch(prompt, /Book-year suggestion: 2026/);
+  assertMatch(prompt, /not a determination of the filing year/);
+  assertMatch(prompt, /Never infer the operational category from the purchase date/);
+  assertMatch(prompt, /Inventory \/ COGS Input/);
   assertMatch(prompt, /shower steamers/);
   assertMatch(prompt, /product packaging/);
   assertMatch(prompt, /IRS research context/);
   assertMatch(prompt, /Do not claim a live IRS lookup/);
+});
+
+Deno.test("buildAskAiPrompt treats a missing book year as unknown context", () => {
+  const prompt = buildAskAiPrompt(
+    {
+      user_input: "Used in the business.",
+    },
+    [{ name: "Needs Review" }],
+  );
+
+  assertMatch(prompt, /Book-year suggestion: not provided/);
+  assertMatch(prompt, /not a determination of the filing year/);
 });
 
 Deno.test("buildAskAiPrompt includes deterministic tax guidance block", () => {

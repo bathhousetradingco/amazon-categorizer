@@ -13,6 +13,7 @@ export type AskAiContext = {
   user_input: string;
   tax_year?: number;
   transaction?: {
+    date?: string | null;
     title?: string | null;
     vendor?: string | null;
     amount?: number | null;
@@ -97,6 +98,7 @@ export function buildAskAiPrompt(
   const transactionBlock = context.transaction
     ? [
       "Transaction context:",
+      `- Date: ${context.transaction.date || "Unknown"}`,
       `- Title: ${context.transaction.title || "Unknown"}`,
       `- Vendor: ${context.transaction.vendor || "Unknown"}`,
       `- Amount: ${
@@ -129,12 +131,13 @@ export function buildAskAiPrompt(
 
   return [
     "You are categorizing transactions for Bathhouse Trading Co, an LLC using this app to prepare an accountant-ready Schedule C export.",
-    `Assume tax year ${
-      context.tax_year || 2026
-    } unless the app sends a different tax year. Mention review risk when final IRS guidance, accountant judgment, or substantiation could affect treatment.`,
+    `Book-year suggestion: ${
+      Number.isInteger(context.tax_year) ? context.tax_year : "not provided"
+    }. Treat this as transaction-derived bookkeeping context only, not a determination of the filing year. Mention review risk when final IRS guidance, accountant judgment, or substantiation could affect treatment.`,
     "Business context:",
     BATHHOUSE_BUSINESS_CONTEXT,
     "Classify the purchase based on what the item was used for in the business, not just the merchant name.",
+    "Never infer the operational category from the purchase date, order date, sync range, or book year. Dates are timing context only; what was bought and how it was used determine the category.",
     "Prefer the most specific category that fits the user's explanation and the category definitions below.",
     "For every request, reason through all available categories; do not limit the answer to common examples or deterministic lookup rules.",
     "Use the IRS research context below if it is provided. Do not claim a live IRS lookup happened when no IRS research context is provided.",
@@ -156,19 +159,21 @@ export function buildAskAiPrompt(
     '  "category": "...",',
     '  "reasoning": "...",',
     '  "confidence": "High|Medium|Low",',
-    '  "deduction_status": "Deductible|Review Required|Potentially Non-Deductible",',
+    '  "deduction_status": "Deductible|Inventory / COGS Input|Review Required|Potentially Non-Deductible",',
     '  "tax_consideration": "...",',
     '  "follow_up_question": "..."',
     "}",
     "",
     "Rules:",
     "- category must match exactly one provided category name.",
+    '- use "Inventory / COGS Input" for raw materials, product packaging, resale inventory, and freight-in that are acquisition or production-cost inputs. These are held in inventory and flow through a period-end COGS rollforward when the related goods are sold or consumed; do not call them a current expense or already-recognized COGS.',
     '- use "Needs Review" when the correct bucket depends on accountant judgment, capitalization, meals substantiation, mileage method, or missing facts.',
+    '- use "Review Required" for Production Supplies because manufacturing supplies or allocable overhead may belong in inventory/COGS or may be a current expense depending on the facts and accounting method.',
     '- use "Potentially Non-Deductible" when the facts suggest personal use, owner consumption, federal income tax, penalties, or an employee/owner benefit that may not be deductible as claimed.',
     "- support items like paper plates, cups, napkins, paper towels, and breakroom disposables are usually supplies/office-type items, not meals, unless the cost is actually the meal itself.",
     "- if the user describes food, beverages, or lunch for employees or owners, be conservative: meals and fringe-benefit rules are sensitive, and when uncertain choose Needs Review with deduction_status set to Review Required.",
     "- reasoning should be concise and reference the user's use-case.",
-    "- deduction_status should reflect tax risk, not category fit.",
+    "- deduction_status should reflect reporting treatment and tax risk, not merely category fit.",
     "- tax_consideration should briefly note the Schedule C issue when relevant.",
     "- follow_up_question should be empty unless one short missing fact would materially improve classification.",
   ].filter(Boolean).join("\n");

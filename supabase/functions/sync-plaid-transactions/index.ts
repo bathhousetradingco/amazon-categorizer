@@ -16,7 +16,8 @@ const PLAID_BASE = PLAID_ENV === "production"
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
@@ -28,20 +29,27 @@ Deno.serve(async (req) => {
   try {
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: corsHeaders,
+      });
     }
 
     const authClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: authHeader } },
     });
-    const { data: { user }, error: authError } = await authClient.auth.getUser();
+    const { data: { user }, error: authError } = await authClient.auth
+      .getUser();
     if (authError || !user) {
-      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401,
+        headers: corsHeaders,
+      });
     }
 
     const body = await req.json().catch(() => ({}));
     const itemId = body.item_id || null;
-    const resetCursor = body.reset_cursor !== false;
+    const resetCursor = body.reset_cursor === true;
 
     const supabase = createClient(SUPABASE_URL, SERVICE_ROLE);
 
@@ -58,9 +66,12 @@ Deno.serve(async (req) => {
     if (accountError) throw accountError;
 
     if (!accounts?.length) {
-      return new Response(JSON.stringify({ success: true, inserted: 0, removed: 0 }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+      return new Response(
+        JSON.stringify({ success: true, inserted: 0, removed: 0 }),
+        {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        },
+      );
     }
 
     let totalUpserted = 0;
@@ -68,22 +79,15 @@ Deno.serve(async (req) => {
     let totalReceiptsMatched = 0;
     let webhookRepairCount = 0;
     const webhookRepairErrors: Array<{ item_id: string; error: string }> = [];
+    const syncErrors: Array<{
+      item_id: string;
+      errors: Array<{ phase: string; message: string; retryable?: boolean }>;
+    }> = [];
 
     for (const account of accounts) {
       const accountToSync = resetCursor
         ? { ...account, cursor: null }
         : account;
-
-      if (resetCursor) {
-        const { error: cursorResetError } = await supabase
-          .from("plaid_accounts")
-          .update({ cursor: null })
-          .eq("id", account.id);
-
-        if (cursorResetError) {
-          throw cursorResetError;
-        }
-      }
 
       try {
         const webhookResult = await ensurePlaidItemWebhook({
@@ -98,7 +102,10 @@ Deno.serve(async (req) => {
         }
       } catch (err: any) {
         const errorMessage = err?.message || "Webhook repair failed";
-        webhookRepairErrors.push({ item_id: account.item_id, error: errorMessage });
+        webhookRepairErrors.push({
+          item_id: account.item_id,
+          error: errorMessage,
+        });
         console.error("❌ Failed to repair Plaid webhook before sync", {
           item_id: account.item_id,
           error: errorMessage,
@@ -116,19 +123,31 @@ Deno.serve(async (req) => {
       totalUpserted += result.upserted;
       totalRemoved += result.removed;
       totalReceiptsMatched += result.receiptsMatched;
+      if (result.errors.length) {
+        syncErrors.push({
+          item_id: account.item_id,
+          errors: result.errors,
+        });
+      }
     }
 
+    const partialFailure = syncErrors.length > 0;
     return new Response(
       JSON.stringify({
-        success: true,
+        success: !partialFailure,
+        partial_failure: partialFailure,
         inserted: totalUpserted,
         removed: totalRemoved,
         receipts_matched: totalReceiptsMatched,
         reset_cursor: resetCursor,
         webhook_repairs: webhookRepairCount,
         webhook_repair_errors: webhookRepairErrors,
+        sync_errors: syncErrors,
       }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      {
+        status: partialFailure ? 207 : 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      },
     );
   } catch (err: any) {
     console.error("❌ Manual Plaid sync failed", err);

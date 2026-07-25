@@ -1,5 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { enforceAiUsageLimit } from "../_shared/ai-usage.ts";
 import { fetchWithTimeout } from "../_shared/fetch.ts";
 import {
   corsHeaders,
@@ -15,12 +16,16 @@ import {
 } from "./line-item-parser.ts";
 import { normalizeModelReceiptItems } from "./model-line-items.ts";
 import { resolveProductNames } from "./product-name-resolver.ts";
+import { authorizeOwnedReceiptPath } from "./receipt-authorization.ts";
 import {
+  estimatePdfPageCount,
   extractFilename,
   inferReceiptMimeType,
   isPdfReceipt,
   isSupportedReceiptMimeType,
   isUnsupportedReceiptMimeType,
+  MAX_RECEIPT_FILE_BYTES,
+  MAX_RECEIPT_PDF_PAGES,
   sniffReceiptMimeType,
   unwrapStoredDataUrl,
 } from "./receipt-file.ts";
@@ -60,9 +65,18 @@ Deno.serve(async (req) => {
       transactionId,
       user.id,
     );
-    const receiptPath = payloadReceiptUrl
-      ? normalizeReceiptPath(payloadReceiptUrl)
-      : transactionContext.receipt_url;
+    const receiptPath = await authorizeOwnedReceiptPath(serviceClient, {
+      storedReceiptUrl: transactionContext.receipt_url,
+      suppliedReceiptUrl: payloadReceiptUrl,
+      transactionId,
+      userId: user.id,
+    });
+
+    await enforceAiUsageLimit(serviceClient, user.id, {
+      operation: "analyze-receipt",
+      burstLimit: 6,
+      dailyLimit: 100,
+    });
 
     const signedUrl = await createReceiptSignedUrl(serviceClient, receiptPath);
     const extraction = await extractReceiptData(signedUrl, receiptPath);
@@ -95,6 +109,7 @@ Deno.serve(async (req) => {
       parsedReceipt.merchant,
       parsedReceipt.item_numbers,
       parsedReceipt.parsed_items,
+      user.id,
     );
 
     const matchingLines = lines.filter((line) => isLikelyLineItem(line));
@@ -162,33 +177,6 @@ async function requireUser(req: Request) {
 
   if (error || !user) throw new HttpError(401, "Unauthorized");
   return user;
-}
-
-function normalizeReceiptPath(value: string): string {
-  const trimmed = String(value || "").trim();
-  if (!trimmed) return "";
-
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return trimmed.replace(/^\/+/, "");
-  }
-
-  try {
-    const url = new URL(trimmed);
-    const marker = "/storage/v1/object/public/receipts/";
-    const idx = url.pathname.indexOf(marker);
-
-    if (idx !== -1) {
-      return decodeURIComponent(url.pathname.slice(idx + marker.length))
-        .replace(/^\/+/, "");
-    }
-
-    return decodeURIComponent(url.pathname.split("/").pop() || "").replace(
-      /^\/+/,
-      "",
-    );
-  } catch {
-    return trimmed;
-  }
 }
 
 async function getUserTransactionContext(
@@ -351,12 +339,26 @@ async function fetchReceiptAsDataUrl(
     });
   }
 
-  let bytes: Uint8Array = new Uint8Array(await response.arrayBuffer());
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (
+    Number.isFinite(declaredLength) &&
+    declaredLength > MAX_RECEIPT_FILE_BYTES
+  ) {
+    throw receiptFileTooLargeError();
+  }
+
+  let bytes = await readResponseBytesWithLimit(
+    response,
+    MAX_RECEIPT_FILE_BYTES,
+  );
   const storedDataUrl = unwrapStoredDataUrl(bytes);
   const contentType = storedDataUrl?.mimeType ||
     response.headers.get("content-type");
   if (storedDataUrl) {
     bytes = storedDataUrl.bytes;
+    if (bytes.length > MAX_RECEIPT_FILE_BYTES) {
+      throw receiptFileTooLargeError();
+    }
   }
 
   const sniffedMimeType = sniffReceiptMimeType(bytes);
@@ -386,10 +388,67 @@ async function fetchReceiptAsDataUrl(
     );
   }
 
+  if (mimeType === "application/pdf") {
+    const pageCount = estimatePdfPageCount(bytes);
+    if (pageCount > MAX_RECEIPT_PDF_PAGES) {
+      throw new HttpError(
+        413,
+        `Receipt PDFs are limited to ${MAX_RECEIPT_PDF_PAGES} pages. Upload only the pages needed to support this purchase.`,
+        { pageCount, maxPages: MAX_RECEIPT_PDF_PAGES },
+      );
+    }
+  }
+
   return {
     dataUrl: `data:${mimeType};base64,${encodeBase64(bytes)}`,
     mimeType,
   };
+}
+
+async function readResponseBytesWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  if (!response.body) return new Uint8Array();
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.length) continue;
+
+      totalBytes += value.length;
+      if (totalBytes > maxBytes) {
+        await reader.cancel("receipt file limit exceeded").catch(() => {});
+        throw receiptFileTooLargeError();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+function receiptFileTooLargeError(): HttpError {
+  return new HttpError(
+    413,
+    `Receipt files are limited to ${
+      Math.round(MAX_RECEIPT_FILE_BYTES / (1024 * 1024))
+    } MB. Resize the image or upload only the pages needed for this purchase.`,
+    { maxBytes: MAX_RECEIPT_FILE_BYTES },
+  );
 }
 
 function isReceiptBytesCompatible(

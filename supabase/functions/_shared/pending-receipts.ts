@@ -42,6 +42,8 @@ const MAX_DATE_DISTANCE_DAYS = 4;
 const MIN_AUTO_MATCH_SCORE = 80;
 const MIN_AMBIGUITY_MARGIN = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const PENDING_RECEIPT_PAGE_SIZE = 100;
+const MAX_PENDING_RECEIPTS_PER_RUN = 10_000;
 
 const MERCHANT_NOISE_TOKENS = new Set([
   "ach",
@@ -67,7 +69,10 @@ export function scorePendingReceiptCandidate(
   transaction: TransactionRow,
 ): CandidateScore | null {
   if (!receipt?.id || !transaction?.id) return null;
-  if (receipt.user_id && transaction.user_id && receipt.user_id !== transaction.user_id) {
+  if (
+    receipt.user_id && transaction.user_id &&
+    receipt.user_id !== transaction.user_id
+  ) {
     return null;
   }
   if (transaction.receipt_url || transaction.superseded_at) return null;
@@ -76,17 +81,23 @@ export function scorePendingReceiptCandidate(
   const transactionAmountCents = toCents(transaction.amount);
   const receiptDateDay = parseDateDay(receipt.purchase_date);
   const transactionDateDay = parseDateDay(transaction.date);
+  const hasReceiptDate = String(receipt.purchase_date || "").trim() !== "";
   const receiptMerchant = String(receipt.merchant_name || "").trim();
 
   let score = 0;
   const reasons: string[] = [];
 
+  if (hasReceiptDate && receiptDateDay === null) {
+    return null;
+  }
   if (receiptAmountCents === null) {
     return null;
   }
   if (transactionAmountCents === null) return null;
 
-  const amountDifference = Math.abs(receiptAmountCents - transactionAmountCents);
+  const amountDifference = Math.abs(
+    receiptAmountCents - transactionAmountCents,
+  );
   if (amountDifference > MAX_AMOUNT_DIFFERENCE_CENTS) return null;
   score += amountDifference === 0 ? 50 : 46;
   reasons.push(amountDifference === 0 ? "amount exact" : "amount within cents");
@@ -97,7 +108,9 @@ export function scorePendingReceiptCandidate(
     if (dateDistance > MAX_DATE_DISTANCE_DAYS) return null;
     const dateScore = [30, 24, 18, 12, 8][dateDistance] ?? 0;
     score += dateScore;
-    reasons.push(dateDistance === 0 ? "date exact" : `date ${dateDistance}d apart`);
+    reasons.push(
+      dateDistance === 0 ? "date exact" : `date ${dateDistance}d apart`,
+    );
   }
 
   if (receiptMerchant) {
@@ -126,7 +139,9 @@ export function findPendingReceiptMatches(
         transaction,
         candidate: scorePendingReceiptCandidate(receipt, transaction),
       }))
-      .filter((entry): entry is { transaction: TransactionRow; candidate: CandidateScore } =>
+      .filter((
+        entry,
+      ): entry is { transaction: TransactionRow; candidate: CandidateScore } =>
         !!entry.candidate
       )
       .sort((a, b) => b.candidate.score - a.candidate.score);
@@ -135,7 +150,10 @@ export function findPendingReceiptMatches(
     if (!best || best.candidate.score < MIN_AUTO_MATCH_SCORE) continue;
 
     const second = candidates[1];
-    if (second && best.candidate.score - second.candidate.score < MIN_AMBIGUITY_MARGIN) {
+    if (
+      second &&
+      best.candidate.score - second.candidate.score < MIN_AMBIGUITY_MARGIN
+    ) {
       continue;
     }
 
@@ -155,32 +173,44 @@ export async function matchPendingReceiptsForUser(
   supabase: any,
   userId: string,
 ): Promise<MatchPendingReceiptsResult> {
-  const result: MatchPendingReceiptsResult = { matched: 0, matches: [], errors: [] };
+  const result: MatchPendingReceiptsResult = {
+    matched: 0,
+    matches: [],
+    errors: [],
+  };
   if (!userId) return result;
 
-  const { data: pendingReceipts, error: pendingError } = await supabase
-    .from("pending_receipts")
-    .select("id,user_id,receipt_url,merchant_name,purchase_date,amount,created_at")
-    .eq("user_id", userId)
-    .eq("status", "pending")
-    .order("created_at", { ascending: true })
-    .limit(100);
-
-  if (pendingError) {
-    if (!isMissingPendingReceiptsTableError(pendingError)) {
+  const pendingReceiptResult = await loadPendingReceiptCandidates(
+    supabase,
+    userId,
+  );
+  if (pendingReceiptResult.error) {
+    if (!isMissingPendingReceiptsTableError(pendingReceiptResult.error)) {
       result.errors.push({
         phase: "pending_receipts_select",
-        message: pendingError.message || JSON.stringify(pendingError),
+        message: pendingReceiptResult.error.message ||
+          JSON.stringify(pendingReceiptResult.error),
       });
     }
     return result;
+  }
+
+  const pendingReceipts = pendingReceiptResult.rows;
+  if (pendingReceiptResult.limitReached) {
+    result.errors.push({
+      phase: "pending_receipts_limit",
+      message:
+        `Pending receipt matching stopped at the explicit safety cap of ${MAX_PENDING_RECEIPTS_PER_RUN} receipts.`,
+    });
   }
 
   if (!pendingReceipts?.length) return result;
 
   const { data: transactions, error: transactionError } = await supabase
     .from("transactions")
-    .select("id,user_id,date,amount,name,merchant_name,receipt_url,superseded_at")
+    .select(
+      "id,user_id,date,amount,name,merchant_name,receipt_url,superseded_at",
+    )
     .eq("user_id", userId)
     .is("receipt_url", null)
     .order("date", { ascending: false })
@@ -200,53 +230,34 @@ export async function matchPendingReceiptsForUser(
   );
 
   const pendingById = new Map(
-    (pendingReceipts as PendingReceiptRow[]).map((receipt) => [receipt.id, receipt]),
+    (pendingReceipts as PendingReceiptRow[]).map((
+      receipt,
+    ) => [receipt.id, receipt]),
   );
 
   for (const match of matches) {
     const receipt = pendingById.get(match.pending_receipt_id);
     if (!receipt?.receipt_url) continue;
 
-    const { data: updatedTransactions, error: updateTransactionError } = await supabase
-      .from("transactions")
-      .update({ receipt_url: receipt.receipt_url })
-      .eq("id", match.transaction_id)
-      .eq("user_id", userId)
-      .is("receipt_url", null)
-      .select("id");
+    const { data: attached, error: updateTransactionError } = await supabase
+      .rpc("match_pending_receipt_to_transaction", {
+        p_user_id: userId,
+        p_pending_receipt_id: match.pending_receipt_id,
+        p_transaction_id: match.transaction_id,
+        p_match_score: match.score,
+        p_match_note: match.reasons.join("; "),
+      });
 
     if (updateTransactionError) {
       result.errors.push({
         phase: "transaction_update",
-        message: updateTransactionError.message || JSON.stringify(updateTransactionError),
+        message: updateTransactionError.message ||
+          JSON.stringify(updateTransactionError),
       });
       continue;
     }
 
-    if (!Array.isArray(updatedTransactions) || updatedTransactions.length !== 1) {
-      continue;
-    }
-
-    const { error: updatePendingError } = await supabase
-      .from("pending_receipts")
-      .update({
-        status: "matched",
-        matched_transaction_id: match.transaction_id,
-        matched_at: new Date().toISOString(),
-        match_score: match.score,
-        match_note: match.reasons.join("; "),
-      })
-      .eq("id", match.pending_receipt_id)
-      .eq("user_id", userId)
-      .eq("status", "pending");
-
-    if (updatePendingError) {
-      result.errors.push({
-        phase: "pending_receipt_update",
-        message: updatePendingError.message || JSON.stringify(updatePendingError),
-      });
-      continue;
-    }
+    if (attached !== true) continue;
 
     result.matched += 1;
     result.matches.push(match);
@@ -255,8 +266,67 @@ export async function matchPendingReceiptsForUser(
   return result;
 }
 
-function comparePendingReceipts(a: PendingReceiptRow, b: PendingReceiptRow): number {
-  return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+async function loadPendingReceiptCandidates(
+  supabase: any,
+  userId: string,
+): Promise<{
+  rows: PendingReceiptRow[];
+  error: any;
+  limitReached: boolean;
+}> {
+  const rows: PendingReceiptRow[] = [];
+  let offset = 0;
+
+  while (rows.length <= MAX_PENDING_RECEIPTS_PER_RUN) {
+    const pageEnd = Math.min(
+      offset + PENDING_RECEIPT_PAGE_SIZE - 1,
+      MAX_PENDING_RECEIPTS_PER_RUN,
+    );
+    const requestedPageSize = pageEnd - offset + 1;
+    const { data, error } = await supabase
+      .from("pending_receipts")
+      .select(
+        "id,user_id,receipt_url,merchant_name,purchase_date,amount,created_at",
+      )
+      .eq("user_id", userId)
+      .eq("status", "pending")
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, pageEnd);
+
+    if (error) {
+      return { rows: [], error, limitReached: false };
+    }
+
+    const page = Array.isArray(data) ? data as PendingReceiptRow[] : [];
+    const remainingCapacity = Math.max(
+      0,
+      MAX_PENDING_RECEIPTS_PER_RUN - rows.length,
+    );
+    rows.push(...page.slice(0, remainingCapacity));
+
+    if (page.length > remainingCapacity) {
+      return { rows, error: null, limitReached: true };
+    }
+    if (page.length < requestedPageSize) {
+      return { rows, error: null, limitReached: false };
+    }
+
+    offset += page.length;
+  }
+
+  return { rows, error: null, limitReached: true };
+}
+
+function comparePendingReceipts(
+  a: PendingReceiptRow,
+  b: PendingReceiptRow,
+): number {
+  const createdAtOrder = String(a.created_at || "").localeCompare(
+    String(b.created_at || ""),
+  );
+  if (createdAtOrder !== 0) return createdAtOrder;
+  return String(a.id || "").localeCompare(String(b.id || ""));
 }
 
 function isMissingPendingReceiptsTableError(error: any): boolean {
@@ -278,10 +348,23 @@ function parseDateDay(value: unknown): number | null {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) {
+  if (
+    !Number.isInteger(year) || !Number.isInteger(month) ||
+    !Number.isInteger(day)
+  ) {
     return null;
   }
-  return Math.floor(Date.UTC(year, month - 1, day) / DAY_MS);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return Math.floor(date.getTime() / DAY_MS);
 }
 
 function scoreMerchant(

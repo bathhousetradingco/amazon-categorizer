@@ -1,134 +1,279 @@
-
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-<script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; script-src 'self' 'unsafe-inline' https://cdn.plaid.com https://cdn.jsdelivr.net https://cdn.sheetjs.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.plaid.com; img-src 'self' data: blob: https://*.supabase.co; frame-src 'self' blob: https://*.supabase.co https://*.plaid.com; worker-src 'self' blob:; font-src 'self' data:;">
 <title>Bathhouse Categorizer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%9B%81%3C/text%3E%3C/svg%3E">
 
-<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
-<script src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js"></script>
-
-<link rel="stylesheet" href="assets/app.css?v=20260613-receipt-edit">
+<link rel="stylesheet" href="assets/app.css?v=20260725-tax-readiness">
+<script defer src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.8" integrity="sha384-Tve8O+C6PBzsIMK/IRCwHbi8fyEzXIlIs6OfVBZHubplwYhaQF/4Mzxqgg+pp/oy" crossorigin="anonymous"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" integrity="sha384-D/t0ZMqQW31H3az8ktEiNb39wyKnS82iFY52QPACM+IjKW3jDUhyIgh2PApRqJZs" crossorigin="anonymous"></script>
+<script defer src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js" integrity="sha384-7hwyYzxURfZMLwHgvEKrYEmM5tX+1DVWK5iDR4R69bOQeY90Q8B8n9Cobuyqybhw" crossorigin="anonymous"></script>
+<script defer src="assets/app-domain.js?v=20260725-tax-readiness"></script>
+<script defer src="assets/app.js?v=20260725-tax-readiness"></script>
 </head>
 
 <body>
 <main class="appShell">
-<h2>Bathhouse Categorizer</h2>
-<input type="file" id="csvFile" class="fileInput" accept=".csv">
+  <header class="brandHeader">
+    <div>
+      <div class="brandKicker">Bathhouse Trading Co.</div>
+      <h1>Receipt Categorizer</h1>
+      <p>Review purchases, attach receipts, and prepare cleaner bookkeeping reports.</p>
+    </div>
+  </header>
 
-<div id="mappingPanel" class="panel" style="display:none;"></div>
-<div id="authPanel" class="panel">
-  <h3>Login</h3>
+  <div id="appStatus" class="visuallyHidden" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div id="appToast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <input type="email" id="loginEmail" placeholder="Email" style="margin-bottom:8px;">
-  <input type="password" id="loginPassword" placeholder="Password" style="margin-bottom:8px;">
+  <section id="authPanel" class="panel authPanel" aria-labelledby="loginTitle">
+    <div class="authIntro">
+      <span class="readinessChip">Secure workspace</span>
+      <h2 id="loginTitle">Sign in</h2>
+      <p>Use your Bathhouse account to access transaction and receipt records.</p>
+    </div>
 
-  <button onclick="login()" style="background:#2e7d32; color:white; width:100%;">
-    Login
-  </button>
-</div>
-  
-<div id="app" style="display:none;">
-<div class="appGrid">
-<div class="mainColumn">
-<div class="panel appCard controlsCard integratedCard">
-  <h3>Transaction Navigator</h3>
+    <form class="authForm" onsubmit="event.preventDefault(); login();">
+      <label for="loginEmail">Email address</label>
+      <input type="email" id="loginEmail" name="email" autocomplete="username" inputmode="email" required>
 
-  <button id="searchBtn" class="category-btn" style="background:#ff9800; margin-bottom:8px;" onclick="openSearchModal()">🔎 Search</button>
-  <button id="clearSearchBtn" class="category-btn" style="background:#c62828; margin-bottom:8px; display:none;" onclick="clearSearchFilter()">Clear Search Filter</button>
+      <label for="loginPassword">Password</label>
+      <input type="password" id="loginPassword" name="password" autocomplete="current-password" required>
 
-  <button id="quickActionsToggleBtn" class="menuToggleBtn" onclick="toggleQuickActionsMenu()">
-  ☰ Quick Actions
-  </button>
-
-  <div id="quickActionsMenu" class="quickActionsMenu">
-    <button id="createTransactionBtn" class="category-btn" style="background:#1565c0; margin-bottom:8px;" onclick="openCreateTransactionModal()">
-    ➕ Create Transaction
-    </button>
-    <button class="category-btn" style="background:#7c3aed; margin-bottom:8px;" onclick="openPendingReceiptsModal()">📸 Receipt Inbox</button>
-    <button class="category-btn" style="background:#2e7d32; margin-bottom:8px;" onclick="connectBank()">🏦 Connect Bank</button>
-    <button class="category-btn" style="background:#000; margin-bottom:0;" onclick="forcePlaidSync()">🔄 Sync Bank Now</button>
-    <button class="category-btn" style="background:#0f766e; margin-top:8px; margin-bottom:8px;" onclick="openTaxCrosswalkModal()">Tax Crosswalk</button>
-    <button class="category-btn" style="background:#374151; margin-top:8px; margin-bottom:8px;" onclick="connectAmazonBusiness()">Amazon Business Connection</button>
-    <button class="category-btn" style="background:#92400e; margin-bottom:0;" onclick="syncAmazonBusiness()">Sync Amazon Business</button>
-  </div>
-
-  <button id="dateFilterBtn" class="filterTriggerBtn" onclick="openDateFilterModal()">🗓 Date Filter</button>
-  <div id="dateFilterSummary" class="filterSummary">All dates</div>
-  <div class="filterGrid">
-    <label>
-      Transaction Type
-      <select id="transactionFilter" onchange="applyTransactionTypeFilter()">
-        <option value="all">All Transactions</option>
-        <option value="uncategorized">Show Only Uncategorized</option>
-        <option value="categorized">Show Only Categorized</option>
-        <option value="with_receipt">Transactions with Receipt</option>
-        <option value="without_receipt">Transactions without Receipt</option>
-      </select>
-    </label>
-  </div>
-  <button id="clearDateBtn" class="category-btn" style="background:#6b7280; margin-top:8px; display:none;" onclick="clearDateFilter()">Clear Filters</button>
-
-  <div class="progress-bar-container">
-    <div id="progressBar" class="progress-bar"></div>
-  </div>
-  <div id="positionIndicator" class="small" style="margin-top:4px;"></div>
-  <div id="progressText" class="small"></div>
-</div>
-
-<div id="transactionReviewPanel" class="panel appCard integratedCard">
-  <section class="uiSection transactionHeaderSection">
-    <div class="sectionLabel">Transaction Header</div>
-    <div id="currentCategory" class="small"></div>
-    <h3 id="cardTitle"></h3>
-    <div id="cardMeta" class="small"></div>
+      <button id="loginButton" type="submit" class="loginBtn">Login</button>
+    </form>
   </section>
 
-  <div id="categoryButtons"></div>
+  <div id="app" style="display:none;">
+    <header class="authenticatedHeader">
+      <div>
+        <div class="brandKicker">Transaction workspace</div>
+        <h2>Keep the review queue moving</h2>
+      </div>
+      <div class="sessionActions">
+        <span class="statusChip">
+          <span class="statusDot" aria-hidden="true"></span>
+          <span id="authenticatedUser">Signed in</span>
+        </span>
+        <button type="button" class="logoutBtn" onclick="logout()">Log out</button>
+      </div>
+    </header>
 
-  <section class="uiSection">
-    <div class="sectionLabel">Line Items</div>
-    <div id="splitSummary" class="lineItemsPanel"></div>
-  </section>
+    <nav class="appTabs" role="tablist" aria-label="Application views">
+      <button id="reviewTab" class="appTab isActive" type="button" role="tab" aria-selected="true" aria-controls="reviewView" tabindex="0" onclick="showAppView('review')">Review</button>
+      <button id="receiptsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="receiptsView" tabindex="-1" onclick="showAppView('receipts')">Receipts</button>
+      <button id="reportsTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="reportsView" tabindex="-1" onclick="showAppView('reports')">Reports</button>
+      <button id="sourcesTab" class="appTab" type="button" role="tab" aria-selected="false" aria-controls="sourcesView" tabindex="-1" onclick="showAppView('sources')">Data Sources</button>
+    </nav>
 
-  <button onclick="resetSplits()" style="background:#c62828; color:white; padding:10px 14px; border-radius:10px; margin-top:10px; width:100%;">
-    Reset Splits
-  </button>
-</div>
-</div>
+    <section id="reviewView" class="appView" role="tabpanel" aria-labelledby="reviewTab">
+      <div id="reviewQueueSummary" class="queueSummary" aria-live="polite">
+        <div class="queueSummaryHeader">
+          <div>
+            <span class="sectionLabel">Review queue</span>
+            <strong>Loading transaction readiness…</strong>
+          </div>
+          <span class="readinessChip">Checking</span>
+        </div>
+      </div>
 
-<div class="panel totalsPanel stickyColumn">
-  <h4>Totals & Planning</h4>
-  <div id="totals"></div>
-  <button onclick="openQaReviewModal()" class="exportBtn" style="background:#92400e; margin-top:8px;">Review QA</button>
-  <button onclick="exportExcel()" class="exportBtn">Export to Excel</button>
-</div>
+      <div class="mainColumn">
+        <div class="panel appCard controlsCard integratedCard">
+          <div class="panelHeading">
+            <div>
+              <span class="sectionLabel">Review tools</span>
+              <h3>Transaction Navigator</h3>
+            </div>
+          </div>
 
-</div>
-</div>
+          <button id="searchBtn" class="category-btn orangeAction" style="background:#ff9800; margin-bottom:8px;" onclick="openSearchModal()">🔎 Search transactions</button>
+          <button id="clearSearchBtn" class="category-btn" style="background:#c62828; margin-bottom:8px; display:none;" onclick="clearSearchFilter()">Clear Search Filter</button>
 
-<div id="modalOverlay" class="modalOverlay">
-<div class="modalBox">
-<div class="modalDragHandle" aria-hidden="true"></div>
-<h3 id="modalTitle"></h3>
-<div id="modalContent"></div>
-<button id="modalCloseBtn" class="modalClose" onclick="closeModal()" style="display:none;">Close</button>
-</div>
-</div>
-<div id="keypadOverlay" class="keypadOverlay" onclick="handleKeypadBackdrop(event)">
-  <div class="keypadSheet" role="dialog" aria-label="Amount keypad">
-    <div id="keypadTitle" class="small" style="margin-bottom:8px;font-weight:700;color:#172033;">Enter amount</div>
-    <div id="keypadDisplay" class="keypadDisplay">$0.00</div>
-    <div class="keypadGrid" id="keypadGrid"></div>
-    <div id="keypadHint" class="keypadHint"></div>
+          <button id="quickActionsToggleBtn" class="menuToggleBtn" onclick="toggleQuickActionsMenu()" aria-controls="quickActionsMenu" aria-expanded="false">
+            ☰ Quick Actions
+          </button>
+
+          <div id="quickActionsMenu" class="quickActionsMenu">
+            <button id="createTransactionBtn" class="category-btn" style="background:#1565c0;" onclick="openCreateTransactionModal()">
+              ➕ Create Transaction
+            </button>
+            <button class="category-btn" style="background:#111827;" onclick="askAI()">Ask AI</button>
+            <button class="category-btn" style="background:#0f766e; margin-bottom:0;" onclick="openTaxCrosswalkModal()">Tax Crosswalk</button>
+          </div>
+
+          <button id="dateFilterBtn" class="filterTriggerBtn" onclick="openDateFilterModal()">🗓 Date Filter</button>
+          <div id="dateFilterSummary" class="filterSummary">All dates</div>
+          <div class="filterGrid">
+            <label>
+              Transaction Type
+              <select id="transactionFilter" onchange="applyTransactionTypeFilter()">
+                <option value="all">All Transactions</option>
+                <option value="uncategorized">Show Only Uncategorized</option>
+                <option value="categorized">Show Only Categorized</option>
+                <option value="draft_split">Draft Splits</option>
+                <option value="needs_review">Needs Review</option>
+                <option value="unreconciled_source">Unreconciled Amazon Items</option>
+                <option value="export_ready">Export Ready</option>
+                <option value="with_receipt">Transactions with Receipt</option>
+                <option value="without_receipt">Transactions without Receipt</option>
+                <option value="receipt_unverified">Attached but Unverified Receipts</option>
+              </select>
+            </label>
+          </div>
+          <button id="clearDateBtn" class="category-btn" style="background:#6b7280; margin-top:8px; display:none;" onclick="clearDateFilter()">Clear Filters</button>
+
+          <div class="progress-bar-container">
+            <div id="progressBar" class="progress-bar" role="progressbar" aria-label="Export readiness" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"></div>
+          </div>
+          <div id="positionIndicator" class="small" style="margin-top:4px;"></div>
+          <div id="progressText" class="small"></div>
+        </div>
+
+        <div id="transactionReviewPanel" class="panel appCard integratedCard">
+          <section class="uiSection transactionHeaderSection">
+            <div class="sectionLabel">Transaction Header</div>
+            <div id="currentCategory" class="small"></div>
+            <h3 id="cardTitle"></h3>
+            <div id="cardMeta" class="small"></div>
+          </section>
+
+          <div id="categoryButtons"></div>
+
+          <section class="uiSection">
+            <div class="sectionLabel">Line Items</div>
+            <div id="splitSummary" class="lineItemsPanel"></div>
+          </section>
+
+          <button id="resetSplitsBtn" class="resetSplitsBtn" type="button" onclick="resetSplits()" style="display:none;">
+            Reset Splits
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section id="receiptsView" class="appView" role="tabpanel" aria-labelledby="receiptsTab" hidden>
+      <div class="panel emptyStatePanel">
+        <div class="emptyStateIcon" aria-hidden="true">📸</div>
+        <div>
+          <span class="sectionLabel">Receipt inbox</span>
+          <h2>Capture receipts before they get lost</h2>
+          <p>Upload a receipt with its merchant, date, and amount. The inbox keeps it available while you match it to the right transaction.</p>
+        </div>
+        <button type="button" class="primaryActionBtn" onclick="openPendingReceiptsModal()">Open Receipt Inbox</button>
+      </div>
+      <section id="unlinkedSourceReceiptPanel" class="panel unlinkedSourceReceiptPanel" hidden aria-live="polite"></section>
+    </section>
+
+    <section id="reportsView" class="appView" role="tabpanel" aria-labelledby="reportsTab" hidden>
+      <div class="reportsGrid">
+        <div class="panel totalsPanel">
+          <div class="panelHeading">
+            <div>
+              <span class="sectionLabel">Current filter scope</span>
+              <h2>Totals &amp; Planning</h2>
+            </div>
+            <span class="readinessChip">Live totals</span>
+          </div>
+          <div id="totals"></div>
+          <div class="reportActions">
+            <button type="button" onclick="openQaReviewModal()" class="exportBtn qaBtn">Review QA</button>
+            <button type="button" onclick="exportExcel()" class="exportBtn">Export to Excel</button>
+          </div>
+        </div>
+
+        <aside class="inventoryCogsCallout">
+          <span class="sectionLabel">Inventory &amp; COGS</span>
+          <h3>Inputs now, COGS after the rollforward</h3>
+          <p>Raw materials, product packaging, resale merchandise, and freight-in are held out of current expenses. The export totals those inputs separately and calculates a provisional COGS amount only after beginning and ending inventory are supplied.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section id="sourcesView" class="appView" role="tabpanel" aria-labelledby="sourcesTab" hidden>
+      <div class="viewIntro">
+        <span class="sectionLabel">Connections</span>
+        <h2>Data Sources</h2>
+        <p>Import a file or refresh a connected source. Sync actions can take a moment; avoid starting the same sync twice.</p>
+      </div>
+
+      <div class="dataSourcesGrid">
+        <section class="panel dataSourceCard">
+          <div class="sourceCardHeader">
+            <div>
+              <span class="sectionLabel">File import</span>
+              <h3>CSV transactions</h3>
+            </div>
+            <span class="readinessChip">Manual</span>
+          </div>
+          <label class="fileFieldLabel" for="csvFile">Choose a CSV file</label>
+          <input type="file" id="csvFile" class="fileInput" accept=".csv,text/csv">
+          <p class="small">Supports Date, Description or Vendor, Amount, and optional Category columns. App-exported rows with a Transaction ID and split-detail rows are deliberately skipped so they cannot become duplicate purchases.</p>
+          <div id="mappingPanel" class="mappingPanel" style="display:none;"></div>
+        </section>
+
+        <section class="panel dataSourceCard">
+          <div class="sourceCardHeader">
+            <div>
+              <span class="sectionLabel">Bank feed</span>
+              <h3>Plaid</h3>
+            </div>
+            <span class="readinessChip">On demand</span>
+          </div>
+          <p class="small">Connect the business bank account or request a fresh transaction sync.</p>
+          <div class="sourceActions">
+            <button type="button" class="sourceActionBtn bankConnectBtn" onclick="connectBank()">🏦 Connect Bank</button>
+            <button type="button" class="sourceActionBtn syncBtn" onclick="forcePlaidSync()">🔄 Sync Bank Now</button>
+          </div>
+        </section>
+
+        <section class="panel dataSourceCard">
+          <div class="sourceCardHeader">
+            <div>
+              <span class="sectionLabel">Purchase feed</span>
+              <h3>Amazon Business</h3>
+            </div>
+            <span class="readinessChip">On demand</span>
+          </div>
+          <p class="small"><strong>Amazon purchases stay item by item.</strong> Each order line is categorized by what was bought. The dates below only choose which order history to import; the default is January 1 through today for the current UTC book year, and each request is limited to 366 days.</p>
+          <div class="sourceRangeFields" aria-label="Optional Amazon Business sync range">
+            <label for="amazonSyncStartDate">
+              <span>Start date (optional)</span>
+              <input type="date" id="amazonSyncStartDate">
+            </label>
+            <label for="amazonSyncEndDate">
+              <span>End date (optional)</span>
+              <input type="date" id="amazonSyncEndDate">
+            </label>
+          </div>
+          <div class="sourceActions">
+            <button type="button" class="sourceActionBtn amazonConnectBtn" onclick="connectAmazonBusiness()">Amazon Business Connection</button>
+            <button type="button" class="sourceActionBtn amazonSyncBtn" onclick="syncAmazonBusiness()">Sync Amazon Business</button>
+          </div>
+        </section>
+      </div>
+    </section>
   </div>
-</div>
+
+  <div id="modalOverlay" class="modalOverlay" aria-hidden="true">
+    <div class="modalBox" role="dialog" aria-modal="true" aria-labelledby="modalTitle" tabindex="-1">
+      <div class="modalDragHandle" aria-hidden="true"></div>
+      <h3 id="modalTitle"></h3>
+      <div id="modalContent"></div>
+      <button id="modalCloseBtn" class="modalClose" type="button" onclick="closeModal()" aria-label="Close dialog">Close</button>
+    </div>
+  </div>
+  <div id="keypadOverlay" class="keypadOverlay" aria-hidden="true" onclick="handleKeypadBackdrop(event)">
+    <div class="keypadSheet" role="dialog" aria-modal="true" aria-labelledby="keypadTitle" tabindex="-1">
+      <div id="keypadTitle" class="small" style="margin-bottom:8px;font-weight:700;color:#172033;">Enter amount</div>
+      <div id="keypadDisplay" class="keypadDisplay">$0.00</div>
+      <div class="keypadGrid" id="keypadGrid"></div>
+      <div id="keypadHint" class="keypadHint"></div>
+    </div>
+  </div>
 </main>
 
-<script src="assets/app.js?v=20260613-receipt-edit"></script>
 </body>
 </html>

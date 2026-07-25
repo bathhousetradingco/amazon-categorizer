@@ -5,15 +5,15 @@ import { syncPlaidTransactionsForAccount } from "../_shared/plaid-sync.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 
 const PLAID_CLIENT_ID = Deno.env.get("PLAID_CLIENT_ID")!;
 const PLAID_SECRET = Deno.env.get("PLAID_SECRET")!;
 const PLAID_ENV = Deno.env.get("PLAID_ENV") || "sandbox";
 
-const PLAID_BASE =
-  PLAID_ENV === "production"
-    ? "https://production.plaid.com"
-    : "https://sandbox.plaid.com";
+const PLAID_BASE = PLAID_ENV === "production"
+  ? "https://production.plaid.com"
+  : "https://sandbox.plaid.com";
 
 const ALLOWED_ORIGINS = new Set([
   "https://bathhousetradingco.github.io",
@@ -43,17 +43,30 @@ Deno.serve(async (req) => {
   try {
     const authHeader = req.headers.get("Authorization");
     if (!authHeader) {
-      return new Response("Unauthorized", { status: 401, headers: corsHeaders });
+      return new Response("Unauthorized", {
+        status: 401,
+        headers: corsHeaders,
+      });
     }
 
-    const supabase = createClient(SUPABASE_URL, SERVICE_ROLE, {
+    const authClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
       global: { headers: { Authorization: authHeader } },
     });
-
-    const { data: { user } } = await supabase.auth.getUser();
+    const { data: { user }, error: authError } = await authClient.auth
+      .getUser();
     if (!user) {
-      return new Response("Unauthorized", { status: 401, headers: corsHeaders });
+      return new Response("Unauthorized", {
+        status: 401,
+        headers: corsHeaders,
+      });
     }
+    if (authError) {
+      return new Response("Unauthorized", {
+        status: 401,
+        headers: corsHeaders,
+      });
+    }
+    const supabase = createClient(SUPABASE_URL, SERVICE_ROLE);
 
     const { public_token } = await req.json();
     if (!public_token) {
@@ -63,15 +76,18 @@ Deno.serve(async (req) => {
       });
     }
 
-    const exchangeRes = await fetch(`${PLAID_BASE}/item/public_token/exchange`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        client_id: PLAID_CLIENT_ID,
-        secret: PLAID_SECRET,
-        public_token,
-      }),
-    });
+    const exchangeRes = await fetch(
+      `${PLAID_BASE}/item/public_token/exchange`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: PLAID_CLIENT_ID,
+          secret: PLAID_SECRET,
+          public_token,
+        }),
+      },
+    );
 
     const exchangeData = await exchangeRes.json();
     if (!exchangeRes.ok) {
@@ -119,6 +135,7 @@ Deno.serve(async (req) => {
       .from("plaid_accounts")
       .select("id, cursor")
       .eq("item_id", item_id)
+      .eq("user_id", user.id)
       .maybeSingle();
 
     if (existingError) throw existingError;
@@ -134,7 +151,8 @@ Deno.serve(async (req) => {
           access_token,
           institution: institution_name,
         })
-        .eq("id", existingAccount.id);
+        .eq("id", existingAccount.id)
+        .eq("user_id", user.id);
 
       if (updateError) throw updateError;
     } else {
@@ -192,18 +210,26 @@ Deno.serve(async (req) => {
         cursor: syncedCursor,
       },
     });
+    const partialFailure = syncResult.errors.length > 0;
 
     return new Response(
       JSON.stringify({
-        success: true,
+        success: !partialFailure,
+        connection_established: true,
+        partial_failure: partialFailure,
         item_id,
         institution: institution_name,
         webhook_updated: webhookUpdated,
         webhook_error: webhookError,
         imported: syncResult.upserted,
         removed: syncResult.removed,
+        receipts_matched: syncResult.receiptsMatched,
+        sync_errors: syncResult.errors,
       }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+      {
+        status: partialFailure ? 207 : 200,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      },
     );
   } catch (err: any) {
     return new Response(JSON.stringify({ error: err.message }), {

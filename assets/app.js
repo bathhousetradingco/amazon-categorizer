@@ -13,9 +13,147 @@ const DEBUG_RECEIPTS = false;
 let currentCategoryBreakdownRows = [];
 let currentCategoryBreakdownName = "";
 let amazonBusinessAutoSyncInFlight = false;
-const DEFAULT_TAX_YEAR = 2026;
+let amazonBusinessSyncInFlight = false;
+let plaidSyncInFlight = false;
+let aiRequestSequence = 0;
+let activeAiRequestId = 0;
+let activeAiAbortController = null;
+let modalAsyncSequence = 0;
+const Domain = window.AppDomain;
+const RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT = true;
 const AMAZON_BUSINESS_AUTO_SYNC_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const MAX_INFERRED_RECEIPT_TAX_RATE = 0.25;
+const MAX_RECEIPT_UPLOAD_BYTES = 8 * 1024 * 1024;
+const TRANSACTION_PAGE_SIZE = 1000;
+const MAX_TRANSACTION_ROWS = 50000;
+let categorySaveInFlight = false;
+let categorySaveTransactionId = "";
+let transactionDeleteInFlight = false;
+let createTransactionInFlight = false;
+const receiptMutationTransactionIds = new Set();
+let lastUndoAction = null;
+let toastTimer = null;
+let modalTriggerElement = null;
+
+function setSourceActionBusy(selector, busy, busyText){
+  document.querySelectorAll(selector).forEach((button) => {
+    if(busy){
+      if(!button.dataset.idleText) button.dataset.idleText = button.innerText;
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      button.innerText = busyText;
+    }else{
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      if(button.dataset.idleText) button.innerText = button.dataset.idleText;
+      delete button.dataset.idleText;
+    }
+  });
+}
+
+function cancelActiveAiRequest(){
+  activeAiRequestId = 0;
+  activeAiAbortController?.abort?.();
+  activeAiAbortController = null;
+}
+
+function isCurrentAiRequest(requestId){
+  return activeAiRequestId === requestId
+    && modalOverlay.classList.contains("isOpen")
+    && modalTitle.innerText === "AI Categorization";
+}
+
+function beginModalAsyncTask(){
+  modalAsyncSequence += 1;
+  return modalAsyncSequence;
+}
+
+function invalidateModalAsyncTasks(){
+  modalAsyncSequence += 1;
+}
+
+function isCurrentModalAsyncTask(taskId){
+  return taskId === modalAsyncSequence && modalOverlay.classList.contains("isOpen");
+}
+
+function getTransactionBookYear(item = data[currentIndex]){
+  return Domain?.deriveTaxYear(item) ?? null;
+}
+
+function getTaxYearStatus(item = data[currentIndex]){
+  return getTransactionBookYear(item) ? "Derived from transaction date" : "Review required";
+}
+
+function getReadinessAssessment(item){
+  const itemId = String(item?.id || "").trim();
+  const assessmentItem = item && (
+      isReceiptMutationInFlight(item)
+      || (itemId && itemId === categorySaveTransactionId)
+    )
+    ? {
+      ...item,
+      ReceiptMutationPending:
+        item.ReceiptMutationPending === true || isReceiptMutationInFlight(item),
+      CategorySavePending:
+        item.CategorySavePending === true
+        || itemId === categorySaveTransactionId,
+    }
+    : item;
+  if(!Domain?.assessTransactionReadiness){
+    return {
+      state: assessmentItem?.Category ? "needs_review" : "unprocessed",
+      reasons: ["Readiness rules are unavailable. Reload before exporting."],
+      taxYear: getTransactionBookYear(assessmentItem),
+    };
+  }
+  return Domain.assessTransactionReadiness(assessmentItem, {
+    requireReceipt: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+    requireReceiptVerification: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+  });
+}
+
+function getReadinessLabel(state){
+  return {
+    unprocessed: "Uncategorized",
+    draft_split: "Draft split",
+    needs_review: "Needs review",
+    export_ready: "Export ready",
+  }[state] || "Needs review";
+}
+
+function announceStatus(message){
+  const status = document.getElementById("appStatus");
+  if(status) status.innerText = String(message || "");
+}
+
+function showToast(message, options = {}){
+  const toast = document.getElementById("appToast");
+  if(!toast) {
+    announceStatus(message);
+    return;
+  }
+
+  window.clearTimeout(toastTimer);
+  const action = typeof options.onAction === "function" ? options.onAction : null;
+  lastUndoAction = action;
+  toast.innerHTML = `
+    <span>${escapeHtml(message)}</span>
+    ${action ? `<button type="button" class="toastAction" onclick="runToastAction()">${escapeHtml(options.actionLabel || "Undo")}</button>` : ""}
+  `;
+  toast.classList.add("isVisible");
+  toastTimer = window.setTimeout(() => {
+    toast.classList.remove("isVisible");
+    lastUndoAction = null;
+  }, options.duration || 7000);
+}
+
+async function runToastAction(){
+  const action = lastUndoAction;
+  lastUndoAction = null;
+  window.clearTimeout(toastTimer);
+  document.getElementById("appToast")?.classList.remove("isVisible");
+  if(action) await action();
+}
 
 function debugReceipt(...args){
   if(DEBUG_RECEIPTS) console.log(...args);
@@ -88,6 +226,60 @@ const keypadGrid = document.getElementById("keypadGrid");
 const keypadDisplay = document.getElementById("keypadDisplay");
 const keypadHint = document.getElementById("keypadHint");
 const keypadTitle = document.getElementById("keypadTitle");
+
+function getFocusableElements(container){
+  if(!container) return [];
+  return [...container.querySelectorAll(
+    "button:not([disabled]), [href], input:not([disabled]):not([type='hidden']), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"
+  )].filter((element) =>
+    !element.hidden
+    && element.getAttribute("aria-hidden") !== "true"
+    && element.offsetParent !== null
+  );
+}
+
+function trapKeyboardFocus(event, container){
+  if(event.key !== "Tab" || !container) return false;
+  const focusable = getFocusableElements(container);
+  if(!focusable.length){
+    event.preventDefault();
+    container.focus?.();
+    return true;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if(!container.contains(document.activeElement)){
+    event.preventDefault();
+    first.focus();
+  }else if(event.shiftKey && document.activeElement === first){
+    event.preventDefault();
+    last.focus();
+  }else if(!event.shiftKey && document.activeElement === last){
+    event.preventDefault();
+    first.focus();
+  }
+  return true;
+}
+
+function obscureDialog(dialog){
+  if(!dialog) return null;
+  const state = {
+    dialog,
+    ariaHidden: dialog.getAttribute("aria-hidden"),
+    ariaModal: dialog.getAttribute("aria-modal"),
+  };
+  dialog.setAttribute("aria-hidden", "true");
+  dialog.setAttribute("aria-modal", "false");
+  return state;
+}
+
+function restoreObscuredDialog(state){
+  if(!state?.dialog) return;
+  if(state.ariaHidden === null) state.dialog.removeAttribute("aria-hidden");
+  else state.dialog.setAttribute("aria-hidden", state.ariaHidden);
+  if(state.ariaModal === null) state.dialog.removeAttribute("aria-modal");
+  else state.dialog.setAttribute("aria-modal", state.ariaModal);
+}
 
 // UI COMPONENTS
 const UIComponents = {
@@ -273,29 +465,108 @@ const Api = {
 
     return result;
   },
-  async deleteTransaction(id){
-    if(!id) return { error: null };
-    const { userId, error: userError } = await Api.getCurrentUserId();
-    if(userError) return { error: userError };
-
-    const { data: deletedRows, error } = await supabaseClient
-      .from("transactions")
-      .delete()
-      .eq("id", id)
-      .eq("user_id", userId)
-      .select("id");
-
-    if(error) return { error };
-    if(!Array.isArray(deletedRows) || deletedRows.length !== 1){
-      return {
-        error: new Error("Transaction delete did not remove a database row. Refresh the app and confirm you are signed in.")
-      };
+  async setReceiptVerification(id, expectedReceiptUrl, isVerified){
+    if(!id || !String(expectedReceiptUrl || "").trim()){
+      return { error: new Error("A saved transaction and the reviewed receipt are required before changing verification.") };
     }
-    return { data: deletedRows[0], error: null };
+    return runOwnedTransactionRpc(
+      "set_owned_transaction_receipt_verification",
+      id,
+      {
+        p_expected_receipt_url: expectedReceiptUrl,
+        p_verified: Boolean(isVerified),
+      }
+    );
+  },
+  async setTransactionReceipt(id, receiptUrl){
+    return runOwnedTransactionRpc("set_owned_transaction_receipt", id, {
+      p_new_receipt_url: receiptUrl || null,
+    });
+  },
+  async repairTransactionReceipt(id, receiptUrl){
+    return runOwnedTransactionRpc("repair_owned_transaction_receipt_file", id, {
+      p_new_receipt_url: receiptUrl,
+    });
+  },
+  async deleteTransaction(id){
+    return runOwnedTransactionRpc("delete_owned_transaction", id);
   }
 };
 
 const OPTIONAL_TRANSACTION_REVIEW_FIELDS = ["review_status", "deduction_status", "review_note"];
+
+async function runOwnedTransactionRpc(functionName, id, extraPayload = {}){
+  if(!id) return { error: new Error("A saved transaction is required.") };
+  const { error: userError } = await Api.getCurrentUserId();
+  if(userError) return { error: userError };
+
+  const { data: result, error } = await supabaseClient.rpc(functionName, {
+    p_transaction_id: id,
+    ...extraPayload,
+  });
+  if(error) return { error };
+  if(!result || String(result.transaction_id || "") !== String(id)){
+    return {
+      error: new Error("The receipt operation returned an invalid database response. Refresh before making another change.")
+    };
+  }
+  return { data: result, error: null };
+}
+
+async function removeReceiptStoragePath(path, context){
+  const cleanupPath = String(path || "").trim();
+  if(!cleanupPath) return null;
+  const { error } = await supabaseClient.storage.from("receipts").remove([cleanupPath]);
+  if(error) console.warn(`${context || "Receipt"} storage cleanup failed`, error);
+  return error || null;
+}
+
+function receiptMutationKey(itemOrId){
+  const id = itemOrId && typeof itemOrId === "object" ? itemOrId.id : itemOrId;
+  return String(id || "").trim();
+}
+
+function isReceiptMutationInFlight(itemOrId){
+  const key = receiptMutationKey(itemOrId);
+  return Boolean(key && receiptMutationTransactionIds.has(key));
+}
+
+function beginReceiptMutation(item, busyMessage = "Wait for the current receipt change to finish."){
+  const key = receiptMutationKey(item);
+  if(!key) return "";
+  if(receiptMutationTransactionIds.has(key)){
+    showToast(busyMessage);
+    return "";
+  }
+
+  receiptMutationTransactionIds.add(key);
+  if(item) item.ReceiptMutationPending = true;
+  if(data[currentIndex] === item) showCard();
+  updateProgress();
+  return key;
+}
+
+function finishReceiptMutation(item, key){
+  const mutationKey = key || receiptMutationKey(item);
+  if(mutationKey) receiptMutationTransactionIds.delete(mutationKey);
+  if(item) item.ReceiptMutationPending = false;
+
+  const currentRow = data.find((row) =>
+    receiptMutationKey(row) === mutationKey
+  );
+  if(currentRow) currentRow.ReceiptMutationPending = false;
+  if(data[currentIndex] === item || data[currentIndex] === currentRow) showCard();
+  updateProgress();
+}
+
+function applyAuthoritativeReceiptState(item, receiptState){
+  if(!item || !receiptState) return;
+  item.receipt_url = receiptState.receipt_url || null;
+  item.receipt_verified = receiptState.receipt_verified === true;
+  item.receipt_verified_at = receiptState.receipt_verified_at || "";
+  item.receipt_verified_by = receiptState.receipt_verified_by || "";
+  item.ReceiptVerified = receiptState.receipt_verified === true;
+}
 
 async function updateTransactionRow(id, userId, payload){
   const { data: updatedRows, error } = await supabaseClient
@@ -346,7 +617,99 @@ const Utils = {
 
 function toggleQuickActionsMenu() {
   const menu = document.getElementById("quickActionsMenu");
-  menu.classList.toggle("open");
+  const isOpen = menu.classList.toggle("open");
+  document.getElementById("quickActionsToggleBtn")?.setAttribute("aria-expanded", String(isOpen));
+}
+
+function showAppView(viewName){
+  const requested = String(viewName || "review");
+  const views = {
+    review: { panel: "reviewView", tab: "reviewTab" },
+    receipts: { panel: "receiptsView", tab: "receiptsTab" },
+    reports: { panel: "reportsView", tab: "reportsTab" },
+    sources: { panel: "sourcesView", tab: "sourcesTab" },
+  };
+  const active = views[requested] || views.review;
+
+  Object.values(views).forEach(({ panel, tab }) => {
+    const panelElement = document.getElementById(panel);
+    const tabElement = document.getElementById(tab);
+    const selected = panel === active.panel;
+    if(panelElement) panelElement.hidden = !selected;
+    if(tabElement){
+      tabElement.classList.toggle("isActive", selected);
+      tabElement.setAttribute("aria-selected", String(selected));
+      tabElement.tabIndex = selected ? 0 : -1;
+    }
+  });
+
+  if(requested === "reports") updateTotals();
+  if(requested === "receipts") renderUnlinkedSourceReceiptEvidence();
+  if(requested === "review") updateReviewDashboard();
+  announceStatus(`${requested === "sources" ? "Data Sources" : requested.charAt(0).toUpperCase() + requested.slice(1)} view opened.`);
+}
+
+function renderUnlinkedSourceReceiptEvidence(){
+  const panel = document.getElementById("unlinkedSourceReceiptPanel");
+  if(!panel) return;
+
+  if(!unlinkedSourceReceiptEvidence.length){
+    panel.hidden = true;
+    panel.innerHTML = "";
+    return;
+  }
+
+  panel.hidden = false;
+  panel.innerHTML = `
+    <div class="panelHeading">
+      <div>
+        <span class="sectionLabel">Preserved source evidence</span>
+        <h2>Bank receipts not linked to Amazon items</h2>
+      </div>
+      <span class="readinessChip">${unlinkedSourceReceiptEvidence.length} review</span>
+    </div>
+    <p class="small">Amazon items remain visible and are categorized individually. These receipts are safely retained on hidden aggregate bank charges, but they do not verify any Amazon item and are not inherited into ready-only export. Open them for reference, then attach the appropriate support to the item-level records.</p>
+    <div class="unlinkedSourceReceiptList">
+      ${unlinkedSourceReceiptEvidence.map((row, index) => `
+        <button type="button" class="modalItem" onclick="viewUnlinkedSourceReceipt(${index})">
+          <strong>${escapeHtml(row.orderId ? `Amazon order ${row.orderId}` : row.merchant)}</strong><br>
+          <span class="small">${escapeHtml(String(row.date || "").slice(0, 10))} • ${Utils.money(row.amount)} • ${row.receipt_verified ? "verified on bank record only" : "unverified bank receipt"}</span>
+        </button>
+      `).join("")}
+    </div>
+  `;
+}
+
+async function viewUnlinkedSourceReceipt(index){
+  const evidence = unlinkedSourceReceiptEvidence[Number(index)];
+  if(!evidence?.receipt_url){
+    showToast("That preserved receipt is no longer available. Sync and reload before trying again.");
+    return;
+  }
+  await openReceiptViewerModal(
+    evidence,
+    "",
+    evidence.orderId
+      ? `Preserved Receipt - Amazon Order ${evidence.orderId}`
+      : "Preserved Bank Receipt",
+  );
+}
+
+function initAppTabKeyboardNavigation(){
+  const tabs = [...document.querySelectorAll(".appTab")];
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("keydown", (event) => {
+      if(!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      let nextIndex = index;
+      if(event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+      if(event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+      if(event.key === "Home") nextIndex = 0;
+      if(event.key === "End") nextIndex = tabs.length - 1;
+      tabs[nextIndex]?.focus();
+      tabs[nextIndex]?.click();
+    });
+  });
 }
 
 /* ALL YOUR ORIGINAL JS REMAINS UNCHANGED BELOW */
@@ -354,6 +717,8 @@ function toggleQuickActionsMenu() {
 let rawRows=[];
 let headers=[];
 let data=[];
+let unlinkedSourceReceiptEvidence=[];
+let pendingCsvImportRows=[];
 let currentIndex=0;
 let showOnlyUncategorized=false;
 let activeSearchFilter=null;
@@ -369,29 +734,99 @@ let aiLastContextKey = "";
 // { type: "receipt", index: X } = receipt item mode
 /* ================= LOAD FROM SUPABASE ================= */
 
+async function fetchCompleteTransactionHistory(attempt = 0){
+  const rows = [];
+  let expectedCount = null;
+
+  for(let from = 0; from < MAX_TRANSACTION_ROWS; from += TRANSACTION_PAGE_SIZE){
+    const { data: pageRows, error, count } = await supabaseClient
+      .from("transactions")
+      .select("*", from === 0 ? { count: "exact" } : {})
+      .order("date", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + TRANSACTION_PAGE_SIZE - 1);
+
+    if(error) return { rows: [], error };
+    if(from === 0 && Number.isInteger(count)){
+      expectedCount = count;
+      if(expectedCount > MAX_TRANSACTION_ROWS){
+        return {
+          rows: [],
+          error: new Error(`Transaction history has ${expectedCount} rows, above the ${MAX_TRANSACTION_ROWS}-row safety limit.`)
+        };
+      }
+    }
+
+    const safePageRows = Array.isArray(pageRows) ? pageRows : [];
+    rows.push(...safePageRows);
+    if(safePageRows.length < TRANSACTION_PAGE_SIZE) break;
+  }
+
+  if(expectedCount !== null && rows.length !== expectedCount){
+    if(attempt < 1) return fetchCompleteTransactionHistory(attempt + 1);
+    return {
+      rows: [],
+      error: new Error(`Transaction history changed during loading (${rows.length} of ${expectedCount} rows received). Please retry.`)
+    };
+  }
+  if(rows.length >= MAX_TRANSACTION_ROWS && expectedCount === null){
+    return {
+      rows: [],
+      error: new Error(`Transaction history reached the ${MAX_TRANSACTION_ROWS}-row safety limit before completeness could be confirmed.`)
+    };
+  }
+
+  return { rows, error: null };
+}
+
 function getCurrentYearFilter(){
   return String(new Date().getFullYear());
 }
 
 async function loadTransactions(options = {}) {
-  const { data: rows, error } = await supabaseClient
-    .from("transactions")
-    .select("*")
-    .order("date", { ascending: true }); // safer than created_at
+  const { rows, error } = await fetchCompleteTransactionHistory();
 
   if (error) {
     console.error("Load error:", error);
-    return;
+    showToast(`Transactions could not be loaded: ${error.message || "unknown error"}`);
+    announceStatus("Transaction load failed.");
+    return false;
   }
 
   debugReceipt("Rows from Supabase:", rows);
-  const hasAmazonBusinessRows = (rows || []).some((row) =>
-    row?.source === "amazon_business" && !row?.superseded_at
-  );
+
+unlinkedSourceReceiptEvidence = rows
+  .filter((row) => {
+    const hiddenReason = String(row.superseded_by_source || "");
+    return Boolean(
+      row.superseded_at
+      && row.plaid_transaction_id
+      && row.receipt_url
+      && (
+        hiddenReason === "amazon_business_receipt_evidence"
+        || hiddenReason.startsWith("amazon_business_receipt_evidence:")
+      )
+    );
+  })
+  .map((row) => ({
+    id: row.id,
+    orderId: String(row.superseded_by_source || "").split(":").slice(1).join(":"),
+    date: row.date || "",
+    amount: normalizeMoney(row.amount),
+    merchant: row.merchant_name || row.name || "Amazon bank charge",
+    receipt_url: row.receipt_url,
+    receipt_verified: row.receipt_verified === true,
+    receipt_verified_at: row.receipt_verified_at || "",
+  }));
 
 data = rows
-.filter(r => !r.superseded_at)
-.filter(r => !(hasAmazonBusinessRows && isPlaidAmazonRawRow(r)))
+.filter((r) => (
+  !r.superseded_at
+  || (
+    r.source === "amazon_business"
+    && r.superseded_by_source === "amazon_business_sync_staging"
+  )
+))
 .map(r => ({
   id: r.id,
 
@@ -408,12 +843,25 @@ data = rows
   DeductionStatus: r.deduction_status || "",
   ReviewNote: r.review_note || "",
   Source: r.source || (r.plaid_transaction_id ? "plaid" : "manual"),
+  Pending: r.pending === true,
   SourcePayload: r.source_payload || {},
+  PlaidTransactionId: r.plaid_transaction_id || "",
+  AccountId: r.account_id || "",
+  ItemId: r.item_id || "",
   AmazonBusinessOrderId: r.amazon_business_order_id || "",
   AmazonBusinessLineItemKey: r.amazon_business_line_item_key || "",
+  AmazonBusinessReconciliationKey: r.amazon_business_reconciliation_key || "",
   SupersededAt: r.superseded_at || "",
+  SupersededBySource: r.superseded_by_source || "",
+  AccountingExcluded:
+    r.source === "amazon_business"
+    && r.superseded_by_source === "amazon_business_sync_staging",
 
   receipt_url: r.receipt_url,
+  receipt_verified: r.receipt_verified === true,
+  receipt_verified_at: r.receipt_verified_at || "",
+  receipt_verified_by: r.receipt_verified_by || "",
+  ReceiptVerified: r.receipt_verified === true,
 
   Institution: r.institution_name || r.institution || ""
 }));
@@ -425,16 +873,13 @@ data = rows
   updateTotals();
   updateProgress();
   showCard();
+  updateAuthenticatedUser();
+  renderUnlinkedSourceReceiptEvidence();
 
   if(!options.skipAmazonAutoSync){
     maybeAutoSyncAmazonBusiness();
   }
-}
-
-function isPlaidAmazonRawRow(row){
-  if(!row?.plaid_transaction_id) return false;
-  const combined = `${row.name || ""} ${row.merchant_name || ""}`.toLowerCase();
-  return combined.includes("amazon");
+  return true;
 }
 
 /* ================= SUPABASE ================= */
@@ -518,7 +963,7 @@ async function invokeEdgeFunction(functionName, payload) {
           method: "POST",
           headers: {
             ...headers,
-            authorization: `Bearer ${refreshed.session.access_token}`
+            Authorization: `Bearer ${refreshed.session.access_token}`
           },
           body: JSON.stringify(payload)
         });
@@ -547,10 +992,16 @@ async function invokeEdgeFunction(functionName, payload) {
 
   return { response, result };
 }
-  async function login() {
+async function login(event) {
+  event?.preventDefault?.();
 
   const email = document.getElementById("loginEmail").value;
   const password = document.getElementById("loginPassword").value;
+  const loginButton = document.getElementById("loginButton");
+  if(loginButton){
+    loginButton.disabled = true;
+    loginButton.innerText = "Signing in…";
+  }
 
   const { data, error } = await supabaseClient.auth.signInWithPassword({
     email,
@@ -558,7 +1009,12 @@ async function invokeEdgeFunction(functionName, payload) {
   });
 
   if (error) {
-    alert(error.message);
+    announceStatus(`Login failed: ${error.message}`);
+    showToast(`Login failed: ${error.message}`);
+    if(loginButton){
+      loginButton.disabled = false;
+      loginButton.innerText = "Login";
+    }
     return;
   }
 
@@ -566,6 +1022,29 @@ async function invokeEdgeFunction(functionName, payload) {
   app.style.display = "block";
 
   await loadTransactions();
+  if(loginButton){
+    loginButton.disabled = false;
+    loginButton.innerText = "Login";
+  }
+}
+
+async function updateAuthenticatedUser(){
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  const userLabel = document.getElementById("authenticatedUser");
+  if(userLabel) userLabel.innerText = session?.user?.email || "Signed in";
+}
+
+async function logout(){
+  closeModal();
+  const { error } = await supabaseClient.auth.signOut();
+  if(error){
+    showToast(`Could not log out: ${error.message}`);
+    return;
+  }
+  data = [];
+  app.style.display = "none";
+  document.getElementById("authPanel").style.display = "block";
+  announceStatus("Logged out.");
 }
 
 async function checkSession() {
@@ -575,6 +1054,7 @@ async function checkSession() {
   if (session) {
     document.getElementById("authPanel").style.display = "none";
     app.style.display = "block";
+    await updateAuthenticatedUser();
     await loadTransactions();
   } else {
     document.getElementById("authPanel").style.display = "block";
@@ -584,6 +1064,8 @@ async function checkSession() {
 
 window.addEventListener("DOMContentLoaded", () => {
   enableHaptics();
+  initAppTabKeyboardNavigation();
+  showAppView("review");
   checkSession();
 });
 
@@ -611,7 +1093,7 @@ Raw materials purchased for inventory that physically become part of a finished 
 
 Ask yourself: Does this physically go inside the product being sold?<br><br>
 
-Note: These purchases feed inventory. Shopify or period-end inventory records calculate COGS when units are sold.
+Tax timing: This is an inventory/COGS input, not an immediate current expense and not already-recognized COGS. It is recognized through the period-end inventory and COGS rollforward when sold or consumed.
 `
 },
 {
@@ -639,7 +1121,7 @@ Packaging purchased for inventory that becomes part of the product at time of sa
 
 Rule: If it stays attached to the product itself → Packaging.<br><br>
 
-Note: These purchases feed inventory. Shopify or period-end inventory records calculate COGS when units are sold.
+Tax timing: This is an inventory/COGS input, not an immediate current expense and not already-recognized COGS. It is recognized through the period-end inventory and COGS rollforward when sold or consumed.
 `
 },
 {
@@ -653,14 +1135,32 @@ Examples:<br>
 • Sleep masks<br>
 • Wholesale accessories<br><br>
 
-Note: These purchases feed inventory. Shopify or period-end inventory records calculate COGS when units are sold.
+Tax timing: This is an inventory/COGS input, not an immediate current expense and not already-recognized COGS. It is recognized through the period-end inventory and COGS rollforward when sold.
+`
+},
+{
+name:"Inventory - Freight In",
+class:"inventory",
+description:`
+Inbound freight and delivery costs paid to acquire inventory.<br><br>
+
+Examples:<br>
+• Freight on oils, lye, fragrance, or other raw materials<br>
+• Freight on product packaging<br>
+• Freight on finished merchandise purchased for resale<br><br>
+
+Does NOT include:<br>
+• Postage or delivery to customers<br>
+• General travel or local errands<br><br>
+
+Tax timing: This is an inventory/COGS input allocated to the related inventory, not an immediate shipping expense. It is recognized through the inventory and COGS rollforward.
 `
 },
 {
 name:"Production Supplies",
-class:"expense",
+class:"special",
 description:`
-Operating/overhead supplies used during production but not sold as part of the final product.<br><br>
+Supplies or overhead used during production that require COGS-vs-expense review.<br><br>
 
 Examples:<br>
 • Gloves<br>
@@ -673,7 +1173,9 @@ Examples:<br>
 Does NOT include:<br>
 • Raw materials that go into products<br>
 • Product packaging that stays with products<br>
-• Durable equipment or fixed assets
+• Durable equipment or fixed assets<br><br>
+
+Tax timing: Do not assume this is a current expense merely because it does not remain in the finished product. Manufacturing supplies and allocable overhead may belong in COGS depending on the facts and accounting method.
 `
 },
 {
@@ -690,7 +1192,7 @@ Examples:<br>
 • Order stickers<br>
 • Shipping label paper<br><br>
 
-This is NOT COGS.
+These are customer-shipping or selling supplies, not inbound inventory acquisition costs.
 `
 },
 {
@@ -729,6 +1231,23 @@ Examples:<br>
 • Shopify processing fees<br>
 • Square fees<br>
 • Faire commission fees<br>
+`
+},
+{
+name:"Bank Fees",
+class:"expense",
+description:`
+Fees charged by a business bank account.<br><br>
+
+Examples:<br>
+• Monthly account service fees<br>
+• Business wire or ACH fees<br>
+• Overdraft or returned-payment fees tied to the business account<br><br>
+
+Does NOT include:<br>
+• Shopify, Square, marketplace, or card-processing fees<br>
+• Credit-card or business-loan interest<br>
+• Transfers, principal payments, or owner withdrawals
 `
 },
 {
@@ -772,12 +1291,12 @@ Examples:
 Does NOT include:
 • Product packaging
 • Shipping supplies
-• Equipment over $2,500 (capital asset)
+• Durable equipment that needs capitalization, depreciation, safe-harbor, or Section 179 review
 `
 },
   {
 name:"Equipment & Fixed Assets",
-class:"expense",
+class:"special",
 description:`
 Durable business equipment and fixed assets that may need expense/depreciation review.
 
@@ -788,12 +1307,12 @@ Examples:
 • Small tools
 • Washer/dryer (if expensed, not depreciated)
 
-Note: Durable assets may require capitalization, depreciation, de minimis safe harbor, or Section 179 review.
+Note: The $2,500 de minimis safe harbor is an election with requirements, not an automatic capitalization cutoff. Review durable assets for capitalization, depreciation, a valid safe-harbor election, or Section 179.
 `
 },
   {
 name:"Meals & Refreshments",
-class:"expense",
+class:"special",
 description:`
 Food, drinks, and refreshments tied to business operations.
 
@@ -813,7 +1332,7 @@ description:`CPA, legal fees, consulting services.`
 },
 {
 name:"Vehicle / Fuel",
-class:"expense",
+class:"special",
 description:`Gas, parking, tolls, and vehicle costs used for markets, supply pickups, deliveries, or business travel.`
 },
 {
@@ -823,7 +1342,7 @@ description:`Business license fees and state filings (not income tax).`
 },
 {
   name:"Sales Tax Paid",
-  class:"expense",
+  class:"special",
   description:`
 Sales tax paid on business purchases.
 
@@ -832,7 +1351,7 @@ Examples:
 • Sales tax on packaging
 • Sales tax on equipment
 
-This is NOT income tax.
+This is NOT income tax. Sales tax generally follows the underlying inventory, asset, or expense rather than remaining a final standalone category.
 `
 },
 {
@@ -854,6 +1373,7 @@ const categoryAliases = {
   "COGS - Packaging": "Inventory - Packaging",
   "COGS - Resale Inventory": "Inventory - Resale",
   "COGS - Resell Inventory": "Inventory - Resale",
+  "COGS - Shipping from Suppliers": "Inventory - Freight In",
   "COGS - Production Supplies": "Production Supplies",
 
   // Software rename
@@ -884,45 +1404,75 @@ const categoryAliases = {
 
   // Merchant rename
   "Merchant Processing Fees": "Commissions & Merchant Fees",
+  "Bank Service Fees": "Bank Fees",
 
   // Legacy auto-tax split bucket
   "Line Items": "Sales Tax Paid"
 
 };
 
-const deprecatedCategoryNames = new Set([
-  "COGS - Shipping from Suppliers",
-]);
+const deprecatedCategoryNames = new Set();
 
 function isDeprecatedCategoryName(name){
   return deprecatedCategoryNames.has(String(name || "").trim());
 }
 
+function getReportCategoryName(value){
+  const normalized = normalizeCategoryName(String(value || "").trim());
+  if(
+    !normalized
+    || normalized === "SPLIT"
+    || isDeprecatedCategoryName(normalized)
+    || !categories.some((category) => category.name === normalized)
+  ){
+    return "Needs Review";
+  }
+  return normalized;
+}
+
 const categoryTaxMetadata = {
   "Inventory - Raw Materials": {
     tax_treatment: "inventory",
-    schedule_c_reference: "Inventory asset - feeds Shopify/period-end COGS calculation",
-    tax_note: "Direct materials tracked as inventory until sold/consumed in calculated COGS.",
+    tax_group: "inventory_cogs_input",
+    deduction_treatment: "inventory_asset_until_sold",
+    inventory_cost_bucket: "raw_materials",
+    cogs_rollforward_line: "Schedule C Part III, line 36",
+    schedule_c_reference: "Schedule C Part III, lines 35-42 COGS rollforward",
+    tax_note: "Manufacturer raw-material purchases feed Schedule C Part III line 36 and the inventory/COGS rollforward; they are not current expenses or already-recognized COGS.",
   },
   "Inventory - Packaging": {
     tax_treatment: "inventory",
-    schedule_c_reference: "Inventory asset - feeds Shopify/period-end COGS calculation",
-    tax_note: "Product packaging tracked as inventory until sold/consumed in calculated COGS.",
+    tax_group: "inventory_cogs_input",
+    deduction_treatment: "inventory_asset_until_sold",
+    inventory_cost_bucket: "product_packaging",
+    cogs_rollforward_line: "Schedule C Part III, line 39",
+    schedule_c_reference: "Schedule C Part III, lines 35-42 COGS rollforward",
+    tax_note: "Integral product packaging is an inventory/COGS input held until the related product is sold or consumed.",
   },
   "Inventory - Resale": {
     tax_treatment: "inventory",
-    schedule_c_reference: "Inventory asset - feeds Shopify/period-end COGS calculation",
-    tax_note: "Finished goods purchased for resale and tracked as inventory until sold.",
+    tax_group: "inventory_cogs_input",
+    deduction_treatment: "inventory_asset_until_sold",
+    inventory_cost_bucket: "resale_merchandise",
+    cogs_rollforward_line: "Schedule C Part III, line 36",
+    schedule_c_reference: "Schedule C Part III, lines 35-42 COGS rollforward",
+    tax_note: "Finished merchandise is an inventory/COGS input, not a current expense. It is recognized through COGS when sold.",
+  },
+  "Inventory - Freight In": {
+    tax_treatment: "inventory",
+    tax_group: "inventory_cogs_input",
+    deduction_treatment: "inventory_asset_until_sold",
+    inventory_cost_bucket: "freight_in",
+    cogs_rollforward_line: "Schedule C Part III, line 39",
+    schedule_c_reference: "Schedule C Part III, lines 35-42 COGS rollforward",
+    tax_note: "Inbound freight is allocated to the related inventory cost and recognized through the inventory/COGS rollforward, not as customer shipping expense.",
   },
   "Production Supplies": {
-    tax_treatment: "expense",
-    schedule_c_reference: "Schedule C Line 22 - Supplies",
-    tax_note: "Operating production supplies and overhead consumables that do not become inventory.",
-  },
-  "COGS - Shipping from Suppliers": {
     tax_treatment: "review",
-    schedule_c_reference: "Deprecated - review and fold into related inventory cost",
-    tax_note: "Legacy supplier-freight category. Do not use for customer shipping; review any remaining rows and attach to the related inventory bucket if needed.",
+    tax_group: "production_cost_review",
+    deduction_treatment: "cogs_vs_expense_review",
+    schedule_c_reference: "Review - Schedule C Part III COGS vs line 22 supplies",
+    tax_note: "Manufacturing supplies and allocable overhead may belong in COGS even when they do not remain in the finished product. Review facts and accounting method.",
   },
   "Shipping Supplies": {
     tax_treatment: "expense",
@@ -943,6 +1493,11 @@ const categoryTaxMetadata = {
     tax_treatment: "expense",
     schedule_c_reference: "Schedule C Line 10 - Commissions and fees",
     tax_note: "Processor and marketplace fees.",
+  },
+  "Bank Fees": {
+    tax_treatment: "expense",
+    schedule_c_reference: "Schedule C Line 27a - Other expenses (list separately)",
+    tax_note: "Business-account service, wire, ACH, overdraft, and returned-payment fees; keep processor commissions and interest in their own categories.",
   },
   "Software & Subscriptions": {
     tax_treatment: "expense",
@@ -966,15 +1521,13 @@ const categoryTaxMetadata = {
   },
   "Equipment & Fixed Assets": {
     tax_treatment: "review",
-    tax_year: DEFAULT_TAX_YEAR,
     tax_group: "asset_or_expense_review",
     deduction_treatment: "review",
     schedule_c_reference: "Review - current expense vs depreciation",
-    tax_note: "Assets may require capitalization, depreciation, or Section 179 treatment.",
+    tax_note: "Assets may require capitalization, depreciation, a valid de minimis safe-harbor election, or Section 179. $2,500 is not an automatic cutoff.",
   },
   "Meals & Refreshments": {
     tax_treatment: "review",
-    tax_year: DEFAULT_TAX_YEAR,
     tax_group: "operating_expense",
     deduction_treatment: "limited_or_review",
     schedule_c_reference: "Schedule C Line 24b - Meals",
@@ -987,7 +1540,6 @@ const categoryTaxMetadata = {
   },
   "Vehicle / Fuel": {
     tax_treatment: "review",
-    tax_year: DEFAULT_TAX_YEAR,
     tax_group: "operating_expense",
     deduction_treatment: "review",
     schedule_c_reference: "Review - vehicle expense support required",
@@ -1001,7 +1553,7 @@ const categoryTaxMetadata = {
   "Sales Tax Paid": {
     tax_treatment: "review",
     schedule_c_reference: "Review - usually fold into underlying expense or inventory cost",
-    tax_note: "Standalone sales tax buckets often need consolidation before filing.",
+    tax_note: "Sales tax generally follows the underlying inventory, asset basis, or expense; this standalone bucket needs consolidation before filing.",
   },
   "Interest Expense": {
     tax_treatment: "expense",
@@ -1020,7 +1572,7 @@ function normalizeCategoryName(name){
   return categoryAliases[normalized] || normalized || "Needs Review";
 }
 
-function getCategoryTaxMetadata(name){
+function getCategoryTaxMetadata(name, item = data[currentIndex]){
   const normalized = normalizeCategoryName(name);
   const meta = categoryTaxMetadata[normalized] || {
     tax_treatment: "review",
@@ -1029,7 +1581,8 @@ function getCategoryTaxMetadata(name){
   };
 
   return {
-    tax_year: DEFAULT_TAX_YEAR,
+    tax_year: getTransactionBookYear(item),
+    tax_year_status: getTaxYearStatus(item),
     tax_group: inferTaxGroup(meta.tax_treatment),
     deduction_treatment: inferDeductionTreatment(meta.tax_treatment),
     ...meta,
@@ -1051,7 +1604,7 @@ function inferDeductionTreatment(taxTreatment){
 }
 
 const taxCrosswalkReviewReasons = {
-  "COGS - Shipping from Suppliers": "Deprecated legacy category. Review any remaining rows and fold them into the related inventory cost if they are separate supplier freight.",
+  "Production Supplies": "Manufacturing supplies and overhead can belong in COGS even when they do not physically remain in the finished product; confirm the facts and accounting method.",
   "Shipping Supplies": "Customer-order shipping materials may be reported as supplies or as another operating expense.",
   "Equipment & Fixed Assets": "Durable assets may need current expense, de minimis safe harbor, Section 179, or depreciation treatment.",
   "Meals & Refreshments": "Food and beverage deductions can be limited or nondeductible and need business purpose support.",
@@ -1085,11 +1638,12 @@ function openTaxCrosswalkModal(){
   modalContent.innerHTML = `
     <div class="taxCrosswalkPanel">
       <div class="taxCrosswalkIntro">
-        <p>This crosswalk shows how each app category generally maps to Schedule C reporting buckets. It is a planning guide, not a final tax determination.</p>
-        <p>Categories marked <strong>Inventory</strong> track purchases that feed Shopify or period-end COGS calculations. They are not manually treated as units-sold COGS in this app.</p>
+        <p><strong>Operational categories are bookkeeping suggestions, not filing determinations.</strong> Deduction timing and tax-form placement depend on the tax year, accounting method, inventory method, elections, business use, and supporting records.</p>
+        <p>Categories marked <strong>Inventory / COGS Input</strong> track acquisition or production costs that feed the period-end COGS rollforward. They are not current expenses and are not already-recognized units-sold COGS.</p>
         <p>Categories marked <strong>Expense</strong> usually have a clear Schedule C destination. Categories marked <strong>Review</strong> mean the money is accounted for, but the accountant should confirm final treatment before filing.</p>
-        <p>Review items may need special handling, such as expense vs depreciation, partial deductibility, vehicle or mileage support, meals documentation, sales tax treatment, legacy supplier freight, or items temporarily parked in Needs Review.</p>
+        <p>Review items may need special handling, such as production cost vs current expense, expense vs depreciation, partial deductibility, vehicle or mileage support, meals documentation, sales tax treatment, or items temporarily parked in Needs Review.</p>
         <p>For the accountant: please confirm whether these category mappings are appropriate, identify categories that should be split or renamed, and tell us what documentation is needed for review items.</p>
+        <p><strong>Primary guidance:</strong> <a href="https://www.irs.gov/publications/p334" target="_blank" rel="noopener noreferrer">IRS Publication 334</a> and <a href="https://www.irs.gov/instructions/i1040sc" target="_blank" rel="noopener noreferrer">Schedule C instructions</a>.</p>
       </div>
 
       <div class="taxCrosswalkHeader">
@@ -1108,7 +1662,7 @@ function getTaxCrosswalkStatus(categoryName, taxMeta){
   const treatment = String(taxMeta?.tax_treatment || "review").toLowerCase();
   const reviewText = `${categoryName || ""} ${taxMeta?.schedule_c_reference || ""} ${taxMeta?.tax_note || ""}`.toLowerCase();
 
-  if(treatment === "inventory") return { label: "Inventory", className: "inventory" };
+  if(treatment === "inventory") return { label: "Inventory / COGS Input", className: "inventory" };
   if(treatment === "cogs") return { label: "COGS", className: "cogs" };
   if(treatment === "review" || reviewText.includes("review")) return { label: "Review", className: "review" };
   return { label: "Expense", className: "expense" };
@@ -1162,6 +1716,13 @@ function populateYearFilter(){
   updateDateFilterSummary();
 }
 async function forcePlaidSync(){
+  if(plaidSyncInFlight){
+    showToast("Bank sync is already running.");
+    return;
+  }
+  plaidSyncInFlight = true;
+  setSourceActionBusy(".syncBtn", true, "Syncing Bank…");
+  announceStatus("Bank transaction sync started.");
 
   try {
 
@@ -1179,14 +1740,14 @@ async function forcePlaidSync(){
         headers: await getAuthHeaders(),
         body: JSON.stringify({
           user_id: session.user.id,
-          reset_cursor: true
+          reset_cursor: false
         })
       }
     );
 
     const result = await res.json();
 
-    if(!res.ok){
+    if(!res.ok && res.status !== 207){
       console.error(result);
       alert("Transaction sync failed");
       return;
@@ -1208,12 +1769,26 @@ async function forcePlaidSync(){
     const repairErrorLabel = result.webhook_repair_errors?.length
       ? ` Webhook repair errors: ${result.webhook_repair_errors.length}.`
       : "";
+    const syncErrors = Array.isArray(result.sync_errors) ? result.sync_errors : [];
+    const accountErrorLabel = syncErrors.length
+      ? ` Accounts needing retry: ${syncErrors.length}.`
+      : "";
 
-    alert(`Transactions synced!${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}`);
+    if(result.success === false || result.partial_failure || syncErrors.length){
+      console.error("Plaid sync completed with retryable account errors:", syncErrors);
+      showToast(`Sync incomplete.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}${accountErrorLabel} Run sync again to retry.`);
+      announceStatus(`Transaction sync incomplete. ${syncErrors.length} account${syncErrors.length === 1 ? "" : "s"} need retry.`);
+      return;
+    }
+
+    showToast(`Transactions synced.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}`);
 
   } catch(err){
     console.error(err);
     alert("Sync error");
+  } finally {
+    plaidSyncInFlight = false;
+    setSourceActionBusy(".syncBtn", false, "");
   }
 
 }
@@ -1229,7 +1804,7 @@ async function getAmazonBusinessStatus(){
   }
 }
 
-async function startAmazonBusinessAuthorization(){
+async function startAmazonBusinessAuthorization(options = {}){
   const { response, result } = await invokeEdgeFunction("amazon-business-auth-start", {
     region: "NA",
     marketplace_region: "US"
@@ -1239,16 +1814,21 @@ async function startAmazonBusinessAuthorization(){
     throw new Error(result?.message || result?.error?.message || "Amazon Business authorization is not configured.");
   }
 
+  if(typeof options.isCurrent === "function" && !options.isCurrent()) return false;
   window.location.href = result.authorization_url;
+  return true;
 }
 
 async function connectAmazonBusiness(){
+  let modalTaskId = 0;
   try {
     modalTitle.innerText = "Amazon Business";
     modalContent.innerHTML = `<div class="small" style="padding:10px;">Checking Amazon Business connection...</div>`;
     openModal();
+    modalTaskId = beginModalAsyncTask();
 
     const status = await getAmazonBusinessStatus();
+    if(!isCurrentModalAsyncTask(modalTaskId)) return;
     if(status?.connected){
       modalContent.innerHTML = `
         <div style="padding:10px;display:grid;gap:10px;">
@@ -1268,8 +1848,11 @@ async function connectAmazonBusiness(){
     }
 
     modalContent.innerHTML = `<div class="small" style="padding:10px;">Starting Amazon Business authorization...</div>`;
-    await startAmazonBusinessAuthorization();
+    await startAmazonBusinessAuthorization({
+      isCurrent: () => isCurrentModalAsyncTask(modalTaskId)
+    });
   } catch(error){
+    if(!isCurrentModalAsyncTask(modalTaskId)) return;
     console.error("Amazon Business connect failed", error);
     modalContent.innerHTML = `
       <div style="padding:10px;display:grid;gap:10px;">
@@ -1278,17 +1861,21 @@ async function connectAmazonBusiness(){
         <div class="small">Register the app in Amazon Solution Provider Portal, enable Amazon Business Reporting API access, then set the Supabase secrets for the Amazon Business client.</div>
       </div>
     `;
-    openModal();
   }
 }
 
 async function reconnectAmazonBusiness(){
+  let modalTaskId = 0;
   try {
     modalTitle.innerText = "Amazon Business";
     modalContent.innerHTML = `<div class="small" style="padding:10px;">Starting Amazon Business reauthorization...</div>`;
     openModal();
-    await startAmazonBusinessAuthorization();
+    modalTaskId = beginModalAsyncTask();
+    await startAmazonBusinessAuthorization({
+      isCurrent: () => isCurrentModalAsyncTask(modalTaskId)
+    });
   } catch(error){
+    if(!isCurrentModalAsyncTask(modalTaskId)) return;
     console.error("Amazon Business reconnect failed", error);
     modalContent.innerHTML = `
       <div style="padding:10px;display:grid;gap:10px;">
@@ -1300,7 +1887,7 @@ async function reconnectAmazonBusiness(){
 }
 
 async function maybeAutoSyncAmazonBusiness(){
-  if(amazonBusinessAutoSyncInFlight) return;
+  if(amazonBusinessAutoSyncInFlight || amazonBusinessSyncInFlight) return;
   amazonBusinessAutoSyncInFlight = true;
 
   try {
@@ -1320,14 +1907,36 @@ async function maybeAutoSyncAmazonBusiness(){
 
 async function syncAmazonBusiness(options = {}){
   const silent = !!options.silent;
+  let modalTaskId = 0;
+  if(amazonBusinessSyncInFlight){
+    if(!silent) showToast("Amazon Business sync is already running.");
+    return null;
+  }
+  amazonBusinessSyncInFlight = true;
+  setSourceActionBusy(".amazonSyncBtn", true, "Syncing Amazon…");
+  announceStatus("Amazon Business sync started.");
   try {
     if(!silent){
       modalTitle.innerText = "Amazon Business";
       modalContent.innerHTML = `<div class="small" style="padding:10px;">Syncing Amazon Business order lines...</div>`;
       openModal();
+      modalTaskId = beginModalAsyncTask();
     }
 
-    const { response, result } = await invokeEdgeFunction("amazon-business-sync", {});
+    const requestedStartDate = silent
+      ? ""
+      : String(options.startDate ?? document.getElementById("amazonSyncStartDate")?.value ?? "").trim();
+    const requestedEndDate = silent
+      ? ""
+      : String(options.endDate ?? document.getElementById("amazonSyncEndDate")?.value ?? "").trim();
+    if(requestedStartDate && requestedEndDate && requestedStartDate > requestedEndDate){
+      throw new Error("Amazon Business start date must be on or before the end date.");
+    }
+    const syncRange = {};
+    if(requestedStartDate) syncRange.start_date = requestedStartDate;
+    if(requestedEndDate) syncRange.end_date = requestedEndDate;
+
+    const { response, result } = await invokeEdgeFunction("amazon-business-sync", syncRange);
 
     if(!response?.ok || !result?.success){
       const detailText = formatAmazonBusinessErrorDetails(result?.details);
@@ -1349,34 +1958,56 @@ async function syncAmazonBusiness(options = {}){
       : `<div class="small">No line-item preview returned.</div>`;
     const audit = result.audit && typeof result.audit === "object" ? result.audit : {};
     const auditWarnings = Array.isArray(audit.warnings) ? audit.warnings : [];
+    const unreconciledAmazonOrders = Number(result.unreconciled_amazon_order_count || 0);
+    const reconciliationDifferenceRows = Number(result.amazon_reconciliation_difference_rows || 0);
+    const unknownStatusAmazonLines = Number(result.unknown_status_amazon_line_items || 0);
+    const nonfinalStatusAmazonLines = Number(result.nonfinal_status_amazon_line_items || 0);
+    const missingDateAmazonLines = Number(result.missing_date_amazon_line_items || 0);
+    const historyIncomplete = result.history_incomplete === true || result.history_capped === true;
     const auditHtml = result.audit
       ? `
         <div class="small" style="border-top:1px solid #e5e7eb;padding-top:8px;">
           Capture audit: ${escapeHtml(audit.raw_line_items ?? 0)} raw line items across ${escapeHtml(audit.page_count ?? 0)} Amazon page(s);
           ${escapeHtml(audit.unique_line_items ?? 0)} unique line keys;
           ${escapeHtml(audit.stored_order_line_rows ?? 0)} stored rows;
-          ${escapeHtml(audit.transaction_rows ?? 0)} review rows.
+          ${escapeHtml(audit.transaction_rows ?? 0)} transaction source rows.
         </div>
         ${auditWarnings.length ? `<div class="small" style="color:#92400e;">Audit warnings: ${escapeHtml(auditWarnings.join(" "))}</div>` : `<div class="small" style="color:#0f766e;">Capture audit passed.</div>`}
       `
       : "";
 
-    if(!silent){
+    if(!silent && isCurrentModalAsyncTask(modalTaskId)){
       modalContent.innerHTML = `
         <div style="padding:10px;display:grid;gap:10px;">
           <div><strong>Amazon Business sync complete</strong></div>
           <div class="small">Order line items synced: ${escapeHtml(result.line_items ?? result.upserted ?? 0)}</div>
           <div class="small">Transaction rows created/updated: ${escapeHtml(result.transaction_rows ?? 0)}</div>
-          <div class="small">Canceled/zero-dollar Amazon rows hidden: ${escapeHtml(result.superseded_amazon_line_item_rows ?? 0)}</div>
+          <div class="small">Amazon rows held outside accounting because source facts are not final/usable: ${escapeHtml(result.superseded_amazon_line_item_rows ?? 0)}</div>
+          ${unknownStatusAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held because order status was unavailable: ${escapeHtml(unknownStatusAmazonLines)}</div>` : ""}
+          ${nonfinalStatusAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held until the order reaches CLOSED status: ${escapeHtml(nonfinalStatusAmazonLines)}</div>` : ""}
+          ${missingDateAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held because the source did not provide an authoritative order date: ${escapeHtml(missingDateAmazonLines)}. No date or book year was invented.</div>` : ""}
           ${Number(result.restored_amazon_line_item_rows || 0) ? `<div class="small">Previously hidden Amazon rows restored: ${escapeHtml(result.restored_amazon_line_item_rows)}</div>` : ""}
           <div class="small">Plaid Amazon rows hidden: ${escapeHtml(result.superseded_plaid_rows ?? 0)}</div>
+          <div class="small">Reconciliation difference rows needing review: ${escapeHtml(reconciliationDifferenceRows)}</div>
+          <div class="small">Unmatched Amazon orders held outside accounting totals: ${escapeHtml(unreconciledAmazonOrders)}</div>
           ${result.supersede_warning ? `<div class="small" style="color:#92400e;">Plaid hide warning: ${escapeHtml(result.supersede_warning)}</div>` : ""}
           <div class="small">Date range: ${escapeHtml(result.start_date || "")} to ${escapeHtml(result.end_date || "")}</div>
-          <div class="small">Amazon line items now appear as reviewable transaction rows. Plaid Amazon bulk charges in the synced date range are hidden from normal review but remain in the database as bank audit records.</div>
+          ${result.defaulted_to_book_year ? `<div class="small">History scope: current UTC book year through today.</div>` : ""}
+          ${historyIncomplete ? `<div class="small" style="color:#92400e;">History warning: Amazon limited this request to ${escapeHtml(result.max_history_days || 366)} days. Earlier purchases are not included in this run; sync another bounded date range before treating history as complete.</div>` : ""}
+          <div class="small">Each Amazon product line remains the categorization record; dates only define history and book-year context. With Plaid connected, only confidently reconciled Amazon orders enter accounting totals, while unmatched orders stay itemized in the reconciliation queue to prevent double counting. Without a competing Plaid source, eligible Amazon-only orders can appear directly.</div>
           ${auditHtml}
           ${preview}
         </div>
       `;
+    }
+    if(silent && (result.supersede_warning || historyIncomplete || unknownStatusAmazonLines || nonfinalStatusAmazonLines || missingDateAmazonLines)){
+      const unresolvedSourceCount = unknownStatusAmazonLines + nonfinalStatusAmazonLines + missingDateAmazonLines;
+      const warning = result.supersede_warning
+        || (historyIncomplete
+          ? "the requested history was capped"
+          : `${unresolvedSourceCount} order line${unresolvedSourceCount === 1 ? "" : "s"} remain outside totals because required source facts are not final or complete`);
+      showToast(`Amazon sync needs attention: ${String(warning)}`);
+      announceStatus("Amazon Business sync completed with reconciliation items needing attention.");
     }
     await loadTransactions({ skipAmazonAutoSync: true });
     return result;
@@ -1384,7 +2015,7 @@ async function syncAmazonBusiness(options = {}){
     console.error("Amazon Business sync failed", error);
     const message = error?.message || "Sync failed.";
     const needsConnection = /not connected/i.test(message);
-    if(!silent){
+    if(!silent && isCurrentModalAsyncTask(modalTaskId)){
       modalContent.innerHTML = `
         <div style="padding:10px;display:grid;gap:10px;">
           <div class="small">Unable to sync Amazon Business.</div>
@@ -1392,9 +2023,11 @@ async function syncAmazonBusiness(options = {}){
           ${needsConnection ? `<button class="touchButton" style="background:#374151;color:#fff;" onclick="connectAmazonBusiness()">Connect Amazon Business</button>` : ""}
         </div>
       `;
-      openModal();
     }
     return null;
+  } finally {
+    amazonBusinessSyncInFlight = false;
+    setSourceActionBusy(".amazonSyncBtn", false, "");
   }
 }
 
@@ -1521,8 +2154,13 @@ function updateDateFilterSummary(){
   const typeLabels = {
     uncategorized: "Uncategorized",
     categorized: "Categorized",
+    draft_split: "Draft splits",
+    needs_review: "Needs review",
+    export_ready: "Export ready",
+    unreconciled_source: "Unreconciled Amazon items",
     with_receipt: "With receipt",
-    without_receipt: "Without receipt"
+    without_receipt: "Without receipt",
+    receipt_unverified: "Attached but unverified"
   };
   if(activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
     parts.push(typeLabels[activeTransactionTypeFilter] || activeTransactionTypeFilter);
@@ -1545,9 +2183,9 @@ let amountMatch=!isNaN(numeric) && normalizeMoney(d.Amount)===numeric;
 
 if(vendorMatch || amountMatch){
 resultsDiv.innerHTML+=`
-<div class="modalItem" onclick="applySearchFilter(${i})">
+<button type="button" class="modalItem" onclick="applySearchFilter(${i})">
 ${escapeHtml(d.Vendor || d.Title || "Untitled Transaction")} — $${normalizeMoney(d.Amount).toFixed(2)}
-</div>`;
+</button>`;
 }
 });
 }
@@ -1596,17 +2234,17 @@ modalTitle.innerText = "Create Transaction";
 modalContent.innerHTML = `
 <div style="display:flex; flex-direction:column; gap:12px;">
 
-<label>Vendor</label>
+<label for="newVendor">Vendor</label>
 <input type="text" id="newVendor">
 
-<label>Date</label>
+<label for="newDate">Date</label>
 <input type="date" id="newDate">
 
-<label>Amount</label>
+<label for="newAmount">Amount</label>
 <input type="number" step="0.01" id="newAmount">
 
-<button class="category-btn expense" onclick="saveNewTransaction()">
-Save Transaction
+<button id="saveNewTransactionBtn" class="category-btn expense" onclick="saveNewTransaction()" ${createTransactionInFlight ? "disabled aria-busy=\"true\"" : ""}>
+${createTransactionInFlight ? "Saving Transaction…" : "Save Transaction"}
 </button>
 
 </div>
@@ -1616,95 +2254,126 @@ openModal();
 }
 
 async function saveNewTransaction(){
+if(createTransactionInFlight) return;
 
 const vendor = document.getElementById("newVendor").value.trim();
 const rawDate = document.getElementById("newDate").value;
 
 let formattedDate = "";
 if(rawDate){
-const parts = rawDate.split("-");
 formattedDate = rawDate; // store as YYYY-MM-DD
 }
 const amount = parseFloat(document.getElementById("newAmount").value);
 
-if(!vendor || !formattedDate || isNaN(amount)){
-alert("Please complete all fields.");
+if(!vendor || !formattedDate || !Number.isFinite(amount) || amount <= 0){
+  alert("Enter a vendor, date, and purchase amount greater than $0.00.");
 return;
 }
 
-const { data: { session } } = await supabaseClient.auth.getSession();
-if (!session) {
-  alert("You must be logged in.");
-  return;
+createTransactionInFlight = true;
+const saveButton = document.getElementById("saveNewTransactionBtn");
+if(saveButton){
+  saveButton.disabled = true;
+  saveButton.setAttribute("aria-busy", "true");
+  saveButton.innerText = "Saving Transaction…";
 }
 
-const { data: insertedRows, error } = await supabaseClient
-  .from("transactions")
-  .insert({
-    user_id: session.user.id,
-    date: formattedDate,
-    name: vendor,
-    merchant_name: vendor,
-    amount,
-    category: "",
-    splits: [],
-    review_status: "",
-    deduction_status: "",
-    review_note: ""
-  })
-  .select("id, date, name, merchant_name, amount, category, splits, receipt_url, review_status, deduction_status, review_note")
-  .single();
+try {
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if (!session) {
+    alert("You must be logged in.");
+    return;
+  }
 
-if (error) {
-  console.error("Create transaction error:", error);
-  alert("Error saving transaction");
-  return;
+  const { data: insertedRow, error } = await supabaseClient
+    .from("transactions")
+    .insert({
+      user_id: session.user.id,
+      date: formattedDate,
+      name: vendor,
+      merchant_name: vendor,
+      amount,
+      category: "",
+      splits: [],
+      review_status: "",
+      deduction_status: "",
+      review_note: ""
+    })
+    .select("id")
+    .single();
+
+  if (error || !insertedRow?.id) {
+    console.error("Create transaction error:", error);
+    alert("Error saving transaction");
+    return;
+  }
+
+  const loaded = await loadTransactions({ skipAmazonAutoSync: true });
+  closeModal();
+  if(!loaded){
+    showToast("Transaction saved, but the list could not refresh. Reload before creating another.");
+    return;
+  }
+
+  activeYearFilter = null;
+  activeStartDateFilter = null;
+  activeEndDateFilter = null;
+  activeTransactionTypeFilter = "all";
+  activeSearchFilter = { id: insertedRow.id };
+  showOnlyUncategorized = false;
+
+  const newIndex = data.findIndex((row) => String(row?.id || "") === String(insertedRow.id));
+  if(newIndex < 0){
+    activeSearchFilter = null;
+    updateTotals();
+    updateProgress();
+    showCard();
+    showToast("Transaction saved, but it was not present in the refreshed list.");
+    return;
+  }
+
+  currentIndex = newIndex;
+  const clearBtn = document.getElementById("clearSearchBtn");
+  if(clearBtn) clearBtn.style.display = "block";
+  const clearDateBtn = document.getElementById("clearDateBtn");
+  if(clearDateBtn) clearDateBtn.style.display = "none";
+  const transactionTypeInput = document.getElementById("transactionFilter");
+  if(transactionTypeInput) transactionTypeInput.value = "all";
+  const toggleBtn = document.getElementById("filterToggle");
+  if(toggleBtn) toggleBtn.innerText = "Show Only Uncategorized";
+
+  updateDateFilterSummary();
+  updateTotals();
+  updateProgress();
+  showCard();
+  showToast("Transaction saved. It is ready for categorization and receipt attachment.");
+} finally {
+  createTransactionInFlight = false;
+  const currentSaveButton = document.getElementById("saveNewTransactionBtn");
+  if(currentSaveButton){
+    currentSaveButton.disabled = false;
+    currentSaveButton.removeAttribute("aria-busy");
+    currentSaveButton.innerText = "Save Transaction";
+  }
 }
-
-// Add instantly to UI (optimistic update)
-data.unshift({
-  id: insertedRows.id,
-  Title: insertedRows.name || insertedRows.merchant_name || "",
-  Vendor: insertedRows.merchant_name || insertedRows.name || "",
-  Date: insertedRows.date,
-  Amount: insertedRows.amount,
-  Category: insertedRows.category || "",
-  Splits: insertedRows.splits || [],
-  ReviewStatus: insertedRows.review_status || "",
-  DeductionStatus: insertedRows.deduction_status || "",
-  ReviewNote: insertedRows.review_note || "",
-  receipt_url: insertedRows.receipt_url || null
-});
-
-closeModal();
-
-updateTotals();
-updateProgress();
-showCard();
-
-// THEN refresh quietly in background
-loadTransactions();
-
-// Jump to new transaction
-activeSearchFilter = null;
-const clearBtn = document.getElementById("clearSearchBtn");
-if(clearBtn) clearBtn.style.display = "none";
-
-if(showOnlyUncategorized){
-showOnlyUncategorized = false;
-const toggleBtn = document.getElementById("filterToggle");
-if(toggleBtn) toggleBtn.innerText = "Show Only Uncategorized";
-}
-
-currentIndex = 0;
-showCard();
 }
 
 /* ================= PENDING RECEIPTS ================= */
 
 function createClientId(){
   if(window.crypto?.randomUUID) return window.crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const bytes = new Uint8Array(16);
+  if(window.crypto?.getRandomValues){
+    window.crypto.getRandomValues(bytes);
+  }else{
+    for(let index = 0; index < bytes.length; index += 1){
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0"));
+  return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
 }
 
 function getTodayInputDate(){
@@ -1745,7 +2414,7 @@ function openPendingReceiptsModal(options = {}){
       <section class="uiSection">
         <div class="sectionLabel">Capture</div>
         <div class="pendingReceiptForm">
-          <label class="pendingReceiptFileLabel" for="pendingReceiptFile">📸 Receipt Photo or File</label>
+          <button type="button" class="pendingReceiptFileLabel" onclick="triggerReceiptFileInput('pendingReceiptFile')">📸 Receipt Photo or File</button>
           <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="updatePendingReceiptFileStatus()">
           <div id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</div>
           <div class="pendingReceiptGrid">
@@ -1889,7 +2558,9 @@ async function savePendingReceipt(){
     await loadTransactions({ skipAmazonAutoSync: true });
   }
   openPendingReceiptsModal({
-    statusMessage: matchResult.matched > 0
+    statusMessage: matchResult.errors.length
+      ? `Receipt saved. ${matchResult.matched} receipt${matchResult.matched === 1 ? "" : "s"} matched, but automatic matching needs another try.`
+      : matchResult.matched > 0
       ? "Receipt saved and matched to a transaction."
       : "Receipt saved to the inbox."
   });
@@ -1898,12 +2569,26 @@ async function savePendingReceipt(){
 async function matchPendingReceiptsNow(options = {}){
   try{
     const { response, result } = await invokeEdgeFunction("match-pending-receipts", {});
-    if(!response?.ok || !result?.success){
+    const errors = Array.isArray(result?.errors) ? result.errors : [];
+    const matched = Number(result?.matched || 0);
+
+    if(!response?.ok){
       if(!options.silent) alert("Receipt matching failed.");
       console.warn("Receipt matching failed", result);
-      return { matched: 0, errors: result?.errors || [] };
+      return {
+        matched,
+        errors: errors.length ? errors : [{ phase: "server", message: result?.error?.message || result?.error || "Receipt matching failed" }]
+      };
     }
-    return { matched: Number(result.matched || 0), errors: result.errors || [] };
+
+    if(result?.success === false || result?.partial_failure || errors.length){
+      console.warn("Receipt matching completed with retryable errors", result);
+      if(!options.silent){
+        showToast(`${matched} receipt${matched === 1 ? "" : "s"} matched; automatic matching needs another try.`);
+      }
+    }
+
+    return { matched, errors };
   }catch(error){
     console.warn("Receipt matching error", error);
     if(!options.silent) alert("Receipt matching failed.");
@@ -2054,7 +2739,9 @@ async function savePendingReceiptEdits(event, pendingReceiptId){
   }
 
   openPendingReceiptsModal({
-    statusMessage: matchResult.matched > 0
+    statusMessage: matchResult.errors.length
+      ? `Receipt details saved. ${matchResult.matched} receipt${matchResult.matched === 1 ? "" : "s"} matched, but automatic matching needs another try.`
+      : matchResult.matched > 0
       ? "Receipt updated and matched to a transaction."
       : "Receipt details updated."
   });
@@ -2077,6 +2764,10 @@ async function attachPendingReceiptToCurrentTransaction(pendingReceiptId){
     return;
   }
 
+  const receiptMutationId = beginReceiptMutation(item);
+  if(!receiptMutationId) return;
+
+  try{
   const { data: pendingReceipt, error: pendingError } = await supabaseClient
     .from("pending_receipts")
     .select("id,receipt_url")
@@ -2090,36 +2781,30 @@ async function attachPendingReceiptToCurrentTransaction(pendingReceiptId){
     return;
   }
 
-  const { error: updateError } = await Api.updateTransaction(item.id, {
-    receipt_url: pendingReceipt.receipt_url
-  });
+  const { data: attached, error: attachError } = await supabaseClient
+    .rpc("attach_pending_receipt_to_transaction", {
+      p_pending_receipt_id: pendingReceiptId,
+      p_transaction_id: item.id
+    });
 
-  if(updateError){
-    console.error("Manual pending receipt attach failed", updateError);
+  if(attachError || attached !== true){
+    console.error("Manual pending receipt attach failed", attachError);
     alert("Error attaching receipt to the current transaction.");
     return;
   }
 
-  const { error: pendingUpdateError } = await supabaseClient
-    .from("pending_receipts")
-    .update({
-      status: "matched",
-      matched_transaction_id: item.id,
-      matched_at: new Date().toISOString(),
-      match_note: "Manual receipt inbox attachment"
-    })
-    .eq("id", pendingReceiptId)
-    .eq("status", "pending");
-
-  if(pendingUpdateError){
-    console.warn("Receipt attached, but inbox status update failed", pendingUpdateError);
-  }
-
   item.receipt_url = pendingReceipt.receipt_url;
+  item.receipt_verified = false;
+  item.receipt_verified_at = "";
+  item.receipt_verified_by = "";
+  item.ReceiptVerified = false;
   clearReceiptAnalysisCacheForTransaction(item.id);
   showCard();
   await renderPendingReceiptList();
-  alert("Receipt attached to the current transaction.");
+  showToast("Receipt attached. Review it, then mark it verified.");
+  } finally {
+    finishReceiptMutation(item, receiptMutationId);
+  }
 }
 
 async function deletePendingReceipt(pendingReceiptId){
@@ -2150,89 +2835,304 @@ async function deletePendingReceipt(pendingReceiptId){
 async function deleteTransaction(){
 
 const item = data[currentIndex];
-if(!item) return;
+if(!item || transactionDeleteInFlight) return;
+if(!isManuallyDeletableTransaction(item)){
+  showToast("This purchase is managed by a connected source and cannot be deleted individually.");
+  return;
+}
+if(isReceiptMutationInFlight(item)){
+  showToast("Wait for the current receipt change to finish before deleting this transaction.");
+  return;
+}
 if(!confirm("Are you sure you want to delete this transaction?")) return;
 
 const id = item?.id;
-const receiptUrl = item?.receipt_url;
+if(!id) return;
+const receiptMutationId = beginReceiptMutation(item);
+if(!receiptMutationId) return;
 
-if (id) {
-  const { error } = await Api.deleteTransaction(id);
+transactionDeleteInFlight = true;
+showCard();
+announceStatus("Deleting transaction…");
+
+try{
+  const { data: deletionResult, error } = await Api.deleteTransaction(id);
   if(error){
     console.error("Delete transaction error:", error);
     alert("Error deleting transaction.");
     return;
   }
+
+  const storageError = await removeReceiptStoragePath(
+    deletionResult.storage_cleanup_path,
+    "Deleted transaction receipt"
+  );
+  const selectedId = data[currentIndex]?.id;
+  const deletedIndex = data.findIndex((row) => String(row?.id || "") === String(id));
+  if(deletedIndex !== -1) data.splice(deletedIndex, 1);
+
+  if(selectedId && String(selectedId) !== String(id)){
+    const selectedIndex = data.findIndex((row) => String(row?.id || "") === String(selectedId));
+    currentIndex = selectedIndex >= 0 ? selectedIndex : Math.min(Math.max(deletedIndex, 0), data.length - 1);
+  }else{
+    currentIndex = Math.min(Math.max(deletedIndex, 0), data.length - 1);
+  }
+
+  updateTotals();
+  updateProgress();
+  showCard();
+  showToast(
+    deletionResult.receipt_restored_to_inbox
+      ? "Transaction deleted. Its inbox receipt was preserved and returned to Pending."
+      : storageError
+        ? "Transaction deleted, but stored-file cleanup needs attention."
+        : "Transaction deleted."
+  );
+} finally {
+  transactionDeleteInFlight = false;
+  finishReceiptMutation(item, receiptMutationId);
+}
 }
 
-if(receiptUrl){
-  const { error: storageError } = await supabaseClient.storage.from("receipts").remove([receiptUrl]);
-  if(storageError) console.warn("Unable to remove deleted transaction receipt file", storageError);
-}
-
-data.splice(currentIndex,1);
-
-if(currentIndex >= data.length){
-currentIndex = data.length - 1;
-}
-
-updateTotals();
-updateProgress();
-
-if(data.length === 0){
-cardTitle.innerText = "No Transactions";
-cardMeta.innerHTML = "";
-splitSummary.innerHTML = "";
-currentCategory.innerText = "";
-return;
-}
-
-showCard();
+function isManuallyDeletableTransaction(item){
+  if(!item) return false;
+  const source = String(item.Source || "manual").trim().toLowerCase();
+  return (source === "" || source === "manual")
+    && !String(item.PlaidTransactionId || "").trim()
+    && !String(item.AccountId || "").trim()
+    && !String(item.ItemId || "").trim()
+    && !String(item.AmazonBusinessOrderId || "").trim()
+    && !String(item.AmazonBusinessLineItemKey || "").trim()
+    && !String(item.AmazonBusinessReconciliationKey || "").trim()
+    && !String(item.SupersededAt || "").trim();
 }
 
 
 /* CSV */
 
-document.getElementById("csvFile").addEventListener("change", async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
+function normalizeCsvHeader(value){
+  return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function getCsvCell(row, aliases){
+  const normalized = new Map(
+    Object.entries(row || {}).map(([key, value]) => [normalizeCsvHeader(key), value])
+  );
+  for(const alias of aliases){
+    const value = normalized.get(normalizeCsvHeader(alias));
+    if(value !== undefined && value !== null && String(value).trim() !== "") return value;
+  }
+  return "";
+}
+
+function normalizeCsvImportDate(value){
+  const source = String(value || "").trim();
+  let parts = source.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/);
+  if(!parts) parts = source.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:\s.*)?$/);
+  if(!parts) return "";
+
+  let year;
+  let month;
+  let day;
+  if(/^\d{4}-/.test(source)){
+    year = Number(parts[1]);
+    month = Number(parts[2]);
+    day = Number(parts[3]);
+  }else{
+    month = Number(parts[1]);
+    day = Number(parts[2]);
+    year = Number(parts[3]);
+    if(year < 100) year += year >= 70 ? 1900 : 2000;
+  }
+
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if(
+    parsed.getUTCFullYear() !== year
+    || parsed.getUTCMonth() !== month - 1
+    || parsed.getUTCDate() !== day
+  ) return "";
+
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function normalizeCsvImportAmount(value){
+  let source = String(value ?? "").trim();
+  if(!source) return NaN;
+  const negative = /^\(.*\)$/.test(source);
+  if(negative) source = source.slice(1, -1);
+  source = source.replace(/[$,\s]/g, "");
+  const amount = Number(source) * (negative ? -1 : 1);
+  return Number.isFinite(amount) ? Number(amount.toFixed(2)) : NaN;
+}
+
+function mapCsvImportRow(row, index){
+  const date = normalizeCsvImportDate(getCsvCell(row, ["Date", "Transaction Date", "Purchase Date"]));
+  const vendor = String(getCsvCell(row, [
+    "Vendor",
+    "Merchant",
+    "Merchant Name",
+    "Vendor / Description",
+  ]) || "").trim();
+  const name = String(getCsvCell(row, [
+    "Description",
+    "Title",
+    "Name",
+    "Line Item Title",
+    "Vendor / Description",
+  ]) || vendor).trim();
+  const amount = normalizeCsvImportAmount(getCsvCell(row, ["Amount", "Transaction Amount"]));
+  const rawCategory = String(getCsvCell(row, ["Category"]) || "").trim();
+  const splitExportValue = String(getCsvCell(row, ["Split Transaction"]) || "").trim().toLowerCase();
+  const exportedTransactionId = String(getCsvCell(row, ["Transaction ID"]) || "").trim();
+  const errors = [];
+
+  if(!date) errors.push("missing or invalid date");
+  if(!name && !vendor) errors.push("missing description or vendor");
+  if(!Number.isFinite(amount) || amount <= 0) errors.push("amount must be greater than zero");
+  if(splitExportValue && splitExportValue !== "no"){
+    errors.push("split-detail export rows cannot be safely re-imported as whole transactions");
+  }
+  if(exportedTransactionId){
+    errors.push("app-exported rows with a Transaction ID cannot be safely re-imported as new purchases");
+  }
+
+  if(errors.length){
+    return { rowNumber: index + 2, errors };
+  }
+
+  return {
+    rowNumber: index + 2,
+    transaction: {
+      date,
+      name: name || vendor,
+      merchant_name: vendor || name,
+      amount,
+      category: rawCategory ? getAllowedCategoryName(rawCategory) : "",
+      splits: [],
+      review_status: String(getCsvCell(row, ["Review Status"]) || "").trim(),
+      deduction_status: String(getCsvCell(row, ["Deduction Status"]) || "").trim(),
+      review_note: String(getCsvCell(row, ["Review Note", "Notes"]) || "").trim(),
+    }
+  };
+}
+
+function clearCsvImportPreview(){
+  pendingCsvImportRows = [];
+  const panel = document.getElementById("mappingPanel");
+  const input = document.getElementById("csvFile");
+  if(panel){
+    panel.style.display = "none";
+    panel.innerHTML = "";
+  }
+  if(input) input.value = "";
+}
+
+async function commitCsvImport(){
+  if(!pendingCsvImportRows.length) return;
+  const button = document.getElementById("commitCsvImportBtn");
+  if(button){
+    button.disabled = true;
+    button.innerText = "Importing…";
+  }
+
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if(!session){
+    showToast("You must be logged in before importing.");
+    if(button){
+      button.disabled = false;
+      button.innerText = "Import valid rows";
+    }
+    return;
+  }
+
+  const rowsToInsert = pendingCsvImportRows.map((row) => ({
+    ...row,
+    user_id: session.user.id,
+  }));
+  const { error } = await supabaseClient.from("transactions").insert(rowsToInsert);
+
+  if(error){
+    console.error("CSV import failed", error);
+    showToast(`CSV import failed: ${error.message || "unknown database error"}`);
+    if(button){
+      button.disabled = false;
+      button.innerText = "Import valid rows";
+    }
+    return;
+  }
+
+  const importedCount = rowsToInsert.length;
+  clearCsvImportPreview();
+  app.style.display = "block";
+  await loadTransactions();
+  showToast(`Imported ${importedCount} transaction${importedCount === 1 ? "" : "s"}.`);
+}
+
+document.getElementById("csvFile").addEventListener("change", (event) => {
+  const file = event.target.files[0];
+  if(!file) return;
 
   Papa.parse(file, {
     header: true,
     skipEmptyLines: true,
-complete: async (res) => {
+    complete: (result) => {
+      const parserErrors = Array.isArray(result.errors) ? result.errors : [];
+      const parserErrorIndexes = new Set(
+        parserErrors
+          .map((error) => Number(error.row))
+          .filter((row) => Number.isInteger(row) && row >= 0)
+      );
+      const hasGlobalParserError = parserErrors.some((error) =>
+        !Number.isInteger(Number(error.row)) || Number(error.row) < 0
+      );
+      const mapped = (result.data || []).map(mapCsvImportRow);
+      const validRows = mapped.filter((entry) =>
+        entry.transaction
+        && !hasGlobalParserError
+        && !parserErrorIndexes.has(entry.rowNumber - 2)
+      );
+      const rejectedRows = mapped.filter((entry) =>
+        !entry.transaction
+        || hasGlobalParserError
+        || parserErrorIndexes.has(entry.rowNumber - 2)
+      );
+      pendingCsvImportRows = validRows.map((entry) => entry.transaction);
 
-  const { data: { session } } = await supabaseClient.auth.getSession();
-  if (!session) {
-    alert("You must be logged in.");
-    return;
-  }
-
-  const userId = session.user.id;
-
-const rowsToInsert = res.data.map(row => ({
-  user_id: userId,
-  date: row.date,
-  name: row.title,
-  merchant_name: row.vendor || row.Vendor || row.VENDOR || "",
-  amount: parseFloat(row.amount) || 0,
-  category: row.category || "",
-  splits: []
-}));
-
-  const { error } = await supabaseClient
-    .from("transactions")
-    .insert(rowsToInsert);
-
-  if (error) {
-    console.error(error);
-    alert("CSV Import Error");
-    return;
-  }
-
-  app.style.display = "block";
-  await loadTransactions();
-}
+      const panel = document.getElementById("mappingPanel");
+      if(!panel) return;
+      const errorMessages = [
+        ...rejectedRows
+          .filter((entry) => entry.errors?.length)
+          .map((entry) => `Row ${entry.rowNumber}: ${entry.errors.join(", ")}`),
+        ...parserErrors.map((error) => `CSV row ${Number(error.row || 0) + 2}: ${error.message || "parse error"}`),
+      ];
+      panel.style.display = "block";
+      panel.innerHTML = `
+        <div class="csvImportSummary" role="status">
+          <strong>${validRows.length} valid row${validRows.length === 1 ? "" : "s"} ready</strong>
+          <span>${rejectedRows.length} row${rejectedRows.length === 1 ? "" : "s"} will be skipped.</span>
+        </div>
+        ${errorMessages.length ? `
+          <details class="csvImportErrors">
+            <summary>Review skipped rows</summary>
+            <ul>${errorMessages.slice(0, 20).map((message) => `<li>${escapeHtml(message)}</li>`).join("")}</ul>
+            ${errorMessages.length > 20 ? `<p class="small">${errorMessages.length - 20} more skipped row(s).</p>` : ""}
+          </details>
+        ` : ""}
+        <div class="csvImportActions">
+          <button id="commitCsvImportBtn" type="button" class="sourceActionBtn bankConnectBtn" onclick="commitCsvImport()" ${validRows.length ? "" : "disabled"}>Import valid rows</button>
+          <button type="button" class="sourceActionBtn aiMutedBtn" onclick="clearCsvImportPreview()">Cancel</button>
+        </div>
+      `;
+    },
+    error: (error) => {
+      pendingCsvImportRows = [];
+      const panel = document.getElementById("mappingPanel");
+      if(panel){
+        panel.style.display = "block";
+        panel.innerHTML = `<div class="preflightWarning">Unable to read this CSV: ${escapeHtml(error?.message || "unknown parsing error")}</div>`;
+      }
+    }
   });
 });
 
@@ -2247,6 +3147,10 @@ function inferReceiptFileKind(pathOrName = "", mimeType = ""){
   if(["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"].includes(ext)) return "image";
   if(normalizedMime.startsWith("image/")) return "image";
   return "unknown";
+}
+
+function triggerReceiptFileInput(inputId){
+  document.getElementById(String(inputId || ""))?.click?.();
 }
 
 function sanitizeReceiptFileExt(file){
@@ -2336,6 +3240,9 @@ async function readReceiptFileHeader(file){
 }
 
 async function prepareReceiptUploadFile(file){
+  if(Number(file?.size || 0) > MAX_RECEIPT_UPLOAD_BYTES){
+    throw new Error("Receipt files are limited to 8 MB. Resize the image or upload only the pages needed for this purchase.");
+  }
   const headerMimeType = sniffReceiptFileMimeType(await readReceiptFileHeader(file));
   const declaredMimeType = normalizeReceiptMimeType(file.type);
   const fileKind = inferReceiptFileKind(file.name, file.type);
@@ -2411,6 +3318,9 @@ async function convertReceiptImageToJpeg(file){
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
     if(!blob) throw new Error("Unable to convert the receipt image to JPEG.");
+    if(blob.size > MAX_RECEIPT_UPLOAD_BYTES){
+      throw new Error("The prepared receipt is larger than 8 MB. Resize the image before uploading.");
+    }
 
     const baseName = String(file.name || "receipt").replace(/\.[^.]+$/, "").trim() || "receipt";
     return {
@@ -2489,12 +3399,12 @@ async function repairAttachedReceiptForAnalysis(item){
     throw new Error("The attached receipt is HEIC/HEIF even though its name may end in .jpeg. Export it from Preview as JPEG or PNG, then attach that exported file.");
   }
 
-  const filePath = `receipts/${item.id}.jpg`;
+  const filePath = `receipts/${item.id}-${createClientId()}.jpg`;
   const { error: uploadError } = await supabaseClient
     .storage
     .from("receipts")
     .upload(filePath, preparedReceipt.file, {
-      upsert: true,
+      upsert: false,
       contentType: "image/jpeg"
     });
 
@@ -2503,19 +3413,26 @@ async function repairAttachedReceiptForAnalysis(item){
     throw new Error("Unable to replace the attached HEIC receipt with a JPEG copy.");
   }
 
-  if(previousReceiptUrl !== filePath){
-    const { error: updateError } = await Api.updateTransaction(item.id, { receipt_url: filePath });
+  const { data: receiptChange, error: updateError } = await Api.repairTransactionReceipt(
+    item.id,
+    filePath
+  );
 
-    if(updateError){
-      console.error("Receipt repair DB update failed", updateError);
-      await supabaseClient.storage.from("receipts").remove([filePath]);
-      throw new Error("Unable to update the transaction to use the converted JPEG receipt.");
-    }
-
-    const { error: cleanupError } = await supabaseClient.storage.from("receipts").remove([previousReceiptUrl]);
-    if(cleanupError) console.warn("Unable to remove replaced receipt file", cleanupError);
-    item.receipt_url = filePath;
+  if(updateError){
+    console.error("Receipt repair DB update failed", updateError);
+    await supabaseClient.storage.from("receipts").remove([filePath]);
+    throw new Error("Unable to update the transaction to use the converted JPEG receipt.");
   }
+
+  await removeReceiptStoragePath(
+    receiptChange.storage_cleanup_path,
+    "Repaired receipt"
+  );
+  item.receipt_url = receiptChange.receipt_url || filePath;
+  item.receipt_verified = false;
+  item.receipt_verified_at = "";
+  item.receipt_verified_by = "";
+  item.ReceiptVerified = false;
   clearReceiptAnalysisCacheForTransaction(item.id);
 
   return true;
@@ -2541,6 +3458,13 @@ if(!item.id){
   return;
 }
 
+const receiptMutationId = beginReceiptMutation(item);
+if(!receiptMutationId){
+  e.target.value = "";
+  return;
+}
+
+try{
 let preparedReceipt;
 try{
   preparedReceipt = await prepareReceiptUploadFile(file);
@@ -2552,14 +3476,13 @@ try{
 }
 
 const safeExt = preparedReceipt.safeExt || sanitizeReceiptFileExt(preparedReceipt.file);
-const filePath = `receipts/${item.id}.${safeExt}`;
-const previousReceiptUrl = item.receipt_url;
+const filePath = `receipts/${item.id}-${createClientId()}.${safeExt}`;
 
 const { error: uploadError } = await supabaseClient
   .storage
   .from("receipts")
   .upload(filePath, preparedReceipt.file, {
-    upsert: true,
+    upsert: false,
     contentType: preparedReceipt.contentType || preparedReceipt.file.type || undefined
   });
 
@@ -2570,7 +3493,10 @@ if(uploadError){
   return;
 }
 
-const { error: updateError } = await Api.updateTransaction(item.id, { receipt_url: filePath });
+const { data: receiptChange, error: updateError } = await Api.setTransactionReceipt(
+  item.id,
+  filePath
+);
 
 if(updateError){
   console.error("DB update error:", updateError);
@@ -2580,16 +3506,80 @@ if(updateError){
   return;
 }
 
-item.receipt_url = filePath;
-if(previousReceiptUrl && previousReceiptUrl !== filePath){
-  const { error: cleanupError } = await supabaseClient.storage.from("receipts").remove([previousReceiptUrl]);
-  if(cleanupError) console.warn("Unable to remove previous receipt file", cleanupError);
-}
+item.receipt_url = receiptChange.receipt_url || filePath;
+item.receipt_verified = false;
+item.receipt_verified_at = "";
+item.receipt_verified_by = "";
+item.ReceiptVerified = false;
+const cleanupError = await removeReceiptStoragePath(
+  receiptChange.storage_cleanup_path,
+  "Replaced receipt"
+);
 clearReceiptAnalysisCacheForTransaction(item.id);
 
-showCard(); // refreshes the UI
-alert("Receipt saved successfully.");
+showCard();
+updateProgress();
+showToast(
+  receiptChange.receipt_restored_to_inbox
+    ? "New receipt attached. The previous inbox receipt was safely returned to Pending."
+    : cleanupError
+      ? "Receipt attached, but previous-file cleanup needs attention."
+      : "Receipt attached. Review it, then mark it verified."
+);
+announceStatus("Receipt attached; verification pending.");
 e.target.value = "";
+} finally {
+  finishReceiptMutation(item, receiptMutationId);
+  e.target.value = "";
+}
+}
+
+async function setReceiptVerification(isVerified){
+  const item = data[currentIndex];
+  if(!item?.id || !item.receipt_url) return;
+
+  const expectedReceiptUrl = String(item.receipt_url);
+  const receiptMutationId = beginReceiptMutation(
+    item,
+    "Wait for the current receipt change to finish before changing verification."
+  );
+  if(!receiptMutationId) return;
+
+  item.ReceiptVerificationPending = true;
+  showCard();
+  updateProgress();
+
+  try {
+    const { data: savedVerification, error } = await Api.setReceiptVerification(
+      item.id,
+      expectedReceiptUrl,
+      isVerified
+    );
+
+    if(error){
+      console.error("Receipt verification save failed:", error);
+      showToast("Receipt verification was not saved.");
+      return;
+    }
+
+    applyAuthoritativeReceiptState(item, savedVerification);
+    if(savedVerification.matched_expected_receipt !== true){
+      clearReceiptAnalysisCacheForTransaction(item.id);
+      showToast("The attached receipt changed before verification finished. Review the current receipt and try again.");
+      announceStatus("Receipt changed; verification was not applied.");
+      return;
+    }
+
+    const isNowVerified = savedVerification.receipt_verified === true;
+    showToast(isNowVerified ? "Receipt marked verified." : "Receipt verification removed.");
+    announceStatus(isNowVerified ? "Receipt verified." : "Receipt verification removed.");
+  } catch (error) {
+    console.error("Receipt verification request failed:", error);
+    showToast("Receipt verification was not saved.");
+  } finally {
+    item.ReceiptVerificationPending = false;
+    finishReceiptMutation(item, receiptMutationId);
+  }
 }
 
 function buildReceiptFallbackMarkup(message, url = ""){
@@ -2669,18 +3659,27 @@ if(!item.receipt_url){
   return;
 }
 
+const receiptPath = item.receipt_url;
+modalTitle.innerText = title;
+modalContent.innerHTML = `<div class="small" style="padding:14px;">Loading receipt preview…</div>`;
+openModal();
+const modalTaskId = beginModalAsyncTask();
+
 let url;
 try{
-  url = await createReceiptSignedUrl(item.receipt_url, 60);
+  url = await createReceiptSignedUrl(receiptPath, 60);
 }catch(error){
+  if(!isCurrentModalAsyncTask(modalTaskId)) return;
   console.error(error);
-  alert("Unable to load receipt.");
+  modalContent.innerHTML = `<div class="receiptFallback">Unable to load this receipt. Close the preview and try again.</div>`;
   return;
 }
 
-modalTitle.innerText = title;
+if(!isCurrentModalAsyncTask(modalTaskId)) return;
+const { data: { session } } = await supabaseClient.auth.getSession();
+if(!isCurrentModalAsyncTask(modalTaskId) || !session) return;
 
-const fileKind = inferReceiptFileKind(item.receipt_url);
+const fileKind = inferReceiptFileKind(receiptPath);
 const renderAsPdf = fileKind === "pdf";
 const footerButtons = [
   `<button class="touchButton" style="background:#111827;color:white;" onclick="openReceiptFullscreen(${htmlJsString(url)}, ${htmlJsString(fileKind)})">Expand Fullscreen</button>`
@@ -2705,8 +3704,6 @@ modalContent.innerHTML = `
 
 const previewViewport = document.getElementById("receiptPreviewViewport");
 attachReceiptPreviewHandlers(previewViewport, { url, fileKind: renderAsPdf ? "pdf" : "image" });
-
-openModal();
 }
 
 async function viewReceipt(){
@@ -2718,9 +3715,11 @@ async function removeReceipt(){
 
 const item = data[currentIndex];
 if(!item.id || !item.receipt_url) return;
-const previousReceiptUrl = item.receipt_url;
+const receiptMutationId = beginReceiptMutation(item);
+if(!receiptMutationId) return;
 
-const { error: dbError } = await Api.updateTransaction(item.id, { receipt_url: null });
+try{
+const { data: receiptChange, error: dbError } = await Api.setTransactionReceipt(item.id, null);
 
 if(dbError){
   console.error("DB update error:", dbError);
@@ -2729,22 +3728,34 @@ if(dbError){
 }
 
 item.receipt_url = null;
+item.receipt_verified = false;
+item.receipt_verified_at = "";
+item.receipt_verified_by = "";
+item.ReceiptVerified = false;
 clearReceiptAnalysisCacheForTransaction(item.id);
 
-const { error: storageError } = await supabaseClient
-  .storage
-  .from("receipts")
-  .remove([previousReceiptUrl]);
+const storageError = await removeReceiptStoragePath(
+  receiptChange.storage_cleanup_path,
+  "Detached receipt"
+);
 
 if(storageError){
-  console.warn("Receipt detached, but storage cleanup failed:", storageError);
   showCard();
-  alert("Receipt removed from the transaction, but the stored file cleanup failed.");
+  updateProgress();
+  showToast("Receipt detached, but stored-file cleanup failed.");
   return;
 }
 
 showCard();
-alert("Receipt removed successfully.");
+updateProgress();
+showToast(
+  receiptChange.receipt_restored_to_inbox
+    ? "Receipt returned to the Pending inbox."
+    : "Receipt removed."
+);
+} finally {
+  finishReceiptMutation(item, receiptMutationId);
+}
 }
 
 /* Filter */
@@ -2763,7 +3774,7 @@ function toggleFilter(){
   showCard();
 }
 
-function getVisibleIndexes(){
+function getVisibleIndexes(options = {}){
 
 let baseList;
 
@@ -2796,16 +3807,22 @@ if(activeStartDateFilter || activeEndDateFilter){
   });
 }
 
-if(activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
+if(!options.ignoreTransactionType && activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
   filtered = filtered.filter(i=>{
     const d = data[i];
     const hasCategory = !!(d.Category && String(d.Category).trim());
     const hasReceipt = !!d.receipt_url;
+    const readiness = getReadinessAssessment(d).state;
 
     if(activeTransactionTypeFilter === "uncategorized") return !hasCategory;
     if(activeTransactionTypeFilter === "categorized") return hasCategory;
-    if(activeTransactionTypeFilter === "with_receipt") return hasReceipt;
-    if(activeTransactionTypeFilter === "without_receipt") return !hasReceipt;
+    if(activeTransactionTypeFilter === "with_receipt") return !d.AccountingExcluded && hasReceipt;
+    if(activeTransactionTypeFilter === "without_receipt") return !d.AccountingExcluded && !hasReceipt;
+    if(activeTransactionTypeFilter === "receipt_unverified") return !d.AccountingExcluded && hasReceipt && !d.receipt_verified;
+    if(activeTransactionTypeFilter === "unreconciled_source") return d.AccountingExcluded === true;
+    if(["unprocessed", "draft_split", "needs_review", "export_ready"].includes(activeTransactionTypeFilter)){
+      return readiness === activeTransactionTypeFilter;
+    }
     return true;
   });
 }
@@ -2849,15 +3866,15 @@ function goNext(){
 
     if(next !== undefined){
       currentIndex = next;
-      showCard();
     }
+    showCard();
     return;
   }
 
   if(pos < visible.length - 1){
     currentIndex = visible[pos + 1];
-    showCard();
   }
+  showCard();
 }
 
 function goBack(){
@@ -2870,15 +3887,15 @@ function goBack(){
 
     if(prev !== undefined){
       currentIndex = prev;
-      showCard();
     }
+    showCard();
     return;
   }
 
   if(pos > 0){
     currentIndex = visible[pos - 1];
-    showCard();
   }
+  showCard();
 }
 
 /* Category Buttons */
@@ -2888,12 +3905,27 @@ const div=document.getElementById("categoryButtons");
 if(!div) return;
 
 const item = data[currentIndex] || {};
+const receiptVerificationPending = item.ReceiptVerificationPending === true;
+const receiptMutationPending = item.ReceiptMutationPending === true
+  || isReceiptMutationInFlight(item);
+const receiptBusy = receiptVerificationPending || receiptMutationPending;
+const manuallyDeletable = isManuallyDeletableTransaction(item);
 
-const receiptButtons = `
+const receiptButtons = item.AccountingExcluded ? `
+  <div class="receiptVerificationStatus pending">
+    Receipt linking is held until this Amazon item is reconciled to its bank charge.
+  </div>
+  <div class="small">You can categorize the item now. It remains outside accounting and receipt readiness until reconciliation completes.</div>
+` : `
+  <div class="receiptVerificationStatus ${receiptBusy ? "pending" : item.receipt_verified ? "verified" : item.receipt_url ? "pending" : "missing"}">
+    ${receiptVerificationPending ? "Saving receipt verification…" : receiptMutationPending ? "Updating receipt…" : item.receipt_verified ? "✓ Receipt verified" : item.receipt_url ? "Receipt attached — verification pending" : "Receipt missing"}
+  </div>
   <div class="pillRow">
     ${item.receipt_url ? `<button class="compactActionBtn primary touchButton" onclick="viewReceipt()">👁 View</button>` : ""}
-    <label class="compactActionBtn upload" for="receiptUploadInput">📎 Add Receipt</label>
-    ${item.receipt_url ? `<button class="compactActionBtn danger touchButton" onclick="removeReceipt()">✕ Remove Receipt</button>` : ""}
+    ${item.receipt_url ? `<button class="compactActionBtn analyze touchButton" onclick="analyzeSplitReceipt()" ${receiptBusy ? "disabled" : ""}>Analyze &amp; Split</button>` : ""}
+    ${item.receipt_url ? `<button class="compactActionBtn ${item.receipt_verified ? "verified" : "verify"} touchButton" onclick="setReceiptVerification(${item.receipt_verified ? "false" : "true"})" ${receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${receiptVerificationPending ? "Saving Verification…" : receiptMutationPending ? "Receipt Busy…" : item.receipt_verified ? "Undo Verification" : "I Reviewed It — Mark Verified"}</button>` : ""}
+    <button type="button" class="compactActionBtn upload" onclick="triggerReceiptFileInput('receiptUploadInput')" ${receiptBusy ? "disabled" : ""}>📎 Add Receipt</button>
+    ${item.receipt_url ? `<button class="compactActionBtn danger touchButton" onclick="removeReceipt()" ${receiptBusy ? "disabled" : ""}>✕ Remove Receipt</button>` : ""}
     <input id="receiptUploadInput" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="attachReceipt(event)">
   </div>`;
 
@@ -2925,10 +3957,17 @@ div.innerHTML = `
       ${receiptButtons}
     </section>
 
-    <section class="uiSection dangerZone">
-      <div class="sectionLabel">Danger Zone</div>
-      <button class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()">Delete Transaction</button>
-    </section>
+    ${manuallyDeletable ? `
+      <section class="uiSection dangerZone">
+        <div class="sectionLabel">Danger Zone</div>
+        <button id="deleteTransactionBtn" class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()" ${transactionDeleteInFlight || receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${transactionDeleteInFlight ? "Deleting Transaction…" : receiptMutationPending ? "Receipt Busy…" : "Delete Manual Transaction"}</button>
+      </section>
+    ` : `
+      <section class="uiSection sourceManagedNotice" aria-label="Source-managed transaction">
+        <div class="sectionLabel">Source Managed</div>
+        <p>This purchase is maintained by ${escapeHtml(item.Source || "its connected source")}. Correct it at the source, then sync again.</p>
+      </section>
+    `}
   </div>
 `;
 }
@@ -2942,21 +3981,94 @@ function escapeForSingleQuote(value){
   return String(value || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
+function getRecentCategories(){
+  try {
+    const parsed = JSON.parse(localStorage.getItem("bathhouse_recent_categories") || "[]");
+    return Array.isArray(parsed) ? parsed.filter((name) => categories.some((category) => category.name === name)).slice(0, 5) : [];
+  } catch(_error) {
+    return [];
+  }
+}
+
+function rememberRecentCategory(name){
+  const categoryName = getAllowedCategoryName(name);
+  const recent = [categoryName, ...getRecentCategories().filter((entry) => entry !== categoryName)].slice(0, 5);
+  try {
+    localStorage.setItem("bathhouse_recent_categories", JSON.stringify(recent));
+  } catch(_error) {
+    // Recent choices are a convenience; categorization still works without storage.
+  }
+}
+
+function getCategoryPickerGroup(category){
+  const taxMeta = getCategoryTaxMetadata(category.name);
+  if(taxMeta.tax_treatment === "inventory") return "Inventory / COGS Inputs";
+  if(taxMeta.tax_treatment === "review") return "Tax Review Required";
+  return "Operating Expenses";
+}
+
+function filterCategoryPicker(value){
+  const query = String(value || "").trim().toLowerCase();
+  document.querySelectorAll("#categoryPickerList .categoryPickerRow").forEach((row) => {
+    row.hidden = Boolean(query) && !String(row.dataset.category || "").includes(query);
+  });
+  document.querySelectorAll("#categoryPickerList .categoryPickerGroup").forEach((group) => {
+    const hasVisibleRows = [...group.querySelectorAll(".categoryPickerRow")].some((row) => !row.hidden);
+    group.hidden = !hasVisibleRows;
+  });
+  const empty = document.getElementById("categoryPickerEmpty");
+  if(empty){
+    empty.hidden = [...document.querySelectorAll("#categoryPickerList .categoryPickerRow")].some((row) => !row.hidden);
+  }
+}
+
 function generateCategoryButtonsForAction(actionName, actionArgs = []){
   const serializedArgs = actionArgs.map((arg) => `'${escapeForSingleQuote(arg)}'`).join(", ");
+  const recent = getRecentCategories();
+  const orderedCategories = [...categories].sort((left, right) => {
+    const leftRecent = recent.indexOf(left.name);
+    const rightRecent = recent.indexOf(right.name);
+    if(leftRecent >= 0 || rightRecent >= 0){
+      if(leftRecent < 0) return 1;
+      if(rightRecent < 0) return -1;
+      return leftRecent - rightRecent;
+    }
+    return left.name.localeCompare(right.name);
+  });
+  const grouped = orderedCategories.reduce((groups, category) => {
+    const group = getCategoryPickerGroup(category);
+    if(!groups[group]) groups[group] = [];
+    groups[group].push(category);
+    return groups;
+  }, {});
+
+  const groupOrder = ["Inventory / COGS Inputs", "Operating Expenses", "Tax Review Required"];
   return `
-    <div style="padding:10px; display:flex; flex-direction:column; gap:8px;">
+    <div class="categoryPickerCompact" style="padding:10px;">
       <button class="touchButton" type="button" onclick="dismissModalToContext()" style="background:#6b7280;color:#fff;">← Back</button>
-      ${categories.map(c => `
-        <div class="categoryPickerRow">
-          <button class="category-btn ${c.class}"
-            style="width:100%; text-align:left; padding:12px; border-radius:12px;"
-            onclick="${actionName}(${serializedArgs}${serializedArgs ? ", " : ""}'${escapeForSingleQuote(c.name)}')">
-            ${escapeHtml(c.name)}
-          </button>
-          <button class="touchButton categoryInfoInline" onclick="showCategoryInfo('${escapeForSingleQuote(c.name)}')">i</button>
-        </div>
-      `).join("")}
+      <label class="categorySearchLabel">
+        Search categories
+        <input type="search" id="categorySearchInput" placeholder="Try raw materials, freight, software…" oninput="filterCategoryPicker(this.value)">
+      </label>
+      <div id="categoryPickerList">
+        ${groupOrder.map((groupName) => `
+          <section class="categoryPickerGroup">
+            <h4>${escapeHtml(groupName)}</h4>
+            ${(grouped[groupName] || []).map(c => `
+              <div class="categoryPickerRow" data-category="${escapeHtml(`${c.name} ${stripHtml(c.description || "")}`.toLowerCase())}">
+                <button class="category-btn ${c.class}"
+                  style="width:100%; text-align:left; padding:12px; border-radius:12px;"
+                  onclick="${actionName}(${serializedArgs}${serializedArgs ? ", " : ""}'${escapeForSingleQuote(c.name)}')">
+                  ${escapeHtml(c.name)}
+                  ${recent.includes(c.name) ? `<span class="recentCategoryLabel">Recent</span>` : ""}
+                </button>
+                <button type="button" class="touchButton categoryInfoInline" aria-label="About ${escapeHtml(c.name)}" onclick="showCategoryInfo('${escapeForSingleQuote(c.name)}')">i</button>
+              </div>
+            `).join("")}
+          </section>
+        `).join("")}
+        <div id="categoryPickerEmpty" class="emptyState" hidden>No categories match that search.</div>
+      </div>
     </div>
   `;
 }
@@ -2967,17 +4079,21 @@ function openCategoryModal(){
   modalTitle.innerText = "Choose Category";
   modalContent.innerHTML = generateCategoryButtonsForAction("selectCategory");
   openModal(100000);
+  window.setTimeout(() => document.getElementById("categorySearchInput")?.focus(), 50);
 }
 
 function showCategoryInfo(name){
 
   const category = categories.find(c => c.name === name);
   if(!category) return;
+  const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const taxMeta = getCategoryTaxMetadata(category.name);
   const taxStatus = getTaxCrosswalkStatus(category.name, taxMeta);
   const reviewReason = getTaxCrosswalkReviewReason(category.name, taxMeta, taxStatus);
 
   const modal = document.createElement("div");
+  const obscuredDialog = obscureDialog(trigger?.closest?.("[role='dialog']"));
+  modal.className = "categoryInfoOverlay";
 
   modal.style.position = "fixed";
   modal.style.top = "0";
@@ -2988,10 +4104,10 @@ function showCategoryInfo(name){
   modal.style.display = "flex";
   modal.style.alignItems = "center";
   modal.style.justifyContent = "center";
-  modal.style.zIndex = "100000"; // 👈 above picker
+  modal.style.zIndex = "500000";
 
   modal.innerHTML = `
-    <div style="
+    <div role="dialog" aria-modal="true" aria-labelledby="categoryInfoTitle" tabindex="-1" style="
       background:white;
       width:90%;
       max-width:500px;
@@ -3003,8 +4119,8 @@ function showCategoryInfo(name){
     ">
 
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <h3 style="margin:0;">${escapeHtml(category.name)}</h3>
-        <button onclick="closeCategoryInfo()" style="
+        <h3 id="categoryInfoTitle" style="margin:0;">${escapeHtml(category.name)}</h3>
+        <button aria-label="Close category information" onclick="closeCategoryInfo()" style="
           background:#c62828;
           color:white;
           border:none;
@@ -3020,6 +4136,8 @@ function showCategoryInfo(name){
       <div class="categoryTaxInfo">
         <div><strong>Schedule C mapping:</strong> ${escapeHtml(taxMeta.schedule_c_reference)}</div>
         <div><strong>Treatment:</strong> ${escapeHtml(taxStatus.label)}</div>
+        ${taxMeta.inventory_cost_bucket ? `<div><strong>Inventory cost bucket:</strong> ${escapeHtml(taxMeta.inventory_cost_bucket)}</div>` : ""}
+        ${taxMeta.cogs_rollforward_line ? `<div><strong>COGS rollforward input:</strong> ${escapeHtml(taxMeta.cogs_rollforward_line)}</div>` : ""}
         <div><strong>Tax note:</strong> ${escapeHtml(taxMeta.tax_note)}</div>
         ${reviewReason ? `<div><strong>Review reason:</strong> ${escapeHtml(reviewReason)}</div>` : ""}
       </div>
@@ -3030,46 +4148,135 @@ function showCategoryInfo(name){
   document.body.appendChild(modal);
 
   window.closeCategoryInfo = () => {
-    document.body.removeChild(modal);
+    if(modal.isConnected) document.body.removeChild(modal);
+    restoreObscuredDialog(obscuredDialog);
+    trigger?.focus?.();
   };
+  modal.addEventListener("click", (event) => {
+    if(event.target === modal) window.closeCategoryInfo();
+  });
+  modal.addEventListener("keydown", (event) => {
+    if(event.key === "Escape"){
+      event.preventDefault();
+      event.stopPropagation();
+      window.closeCategoryInfo();
+      return;
+    }
+    trapKeyboardFocus(event, modal);
+  });
+  modal.querySelector("button")?.focus();
 
 }
 
 async function categorize(name){
 
   const item = data[currentIndex];
-  if(!item) return;
+  if(!item) return false;
+  if(categorySaveInFlight){
+    showToast("Wait for the current category change to finish saving.");
+    return false;
+  }
   const categoryName = getAllowedCategoryName(name);
   const previousCategory = item.Category;
-  const previousSplits = Array.isArray(item.Splits) ? [...item.Splits] : [];
+  const previousSplits = Array.isArray(item.Splits) ? clonePlainValue(item.Splits) : [];
+  const previousReviewStatus = item.ReviewStatus;
+  const previousDeductionStatus = item.DeductionStatus;
+  const previousReviewNote = item.ReviewNote;
+  const savedIndex = currentIndex;
 
   item.Category = categoryName;
   item.Splits = [];
+  item.ReviewStatus = "";
+  item.DeductionStatus = "";
+  item.ReviewNote = "";
+  const categoryMutationId = String(item.id || "");
+  categorySaveInFlight = true;
+  categorySaveTransactionId = categoryMutationId;
+  item.CategorySavePending = true;
+  announceStatus(`Saving ${categoryName}…`);
 
   updateTotals();
   updateProgress();
 
-  if(item.id){
-    const { error } = await Api.updateTransaction(item.id, {
-      category: categoryName,
-      splits: []
-    });
+  try {
+    if(item.id){
+      const { error } = await Api.updateTransaction(item.id, {
+        category: categoryName,
+        splits: [],
+        review_status: "",
+        deduction_status: "",
+        review_note: "",
+      });
 
-    if(error){
-      item.Category = previousCategory;
-      item.Splits = previousSplits;
-      updateTotals();
-      updateProgress();
-      console.error("Category save error:", error);
-      alert("Error saving category to database.");
-      return;
+      if(error){
+        item.Category = previousCategory;
+        item.Splits = previousSplits;
+        item.ReviewStatus = previousReviewStatus;
+        item.DeductionStatus = previousDeductionStatus;
+        item.ReviewNote = previousReviewNote;
+        updateTotals();
+        updateProgress();
+        console.error("Category save error:", error);
+        showToast("Category was not saved. Please try again.");
+        announceStatus("Category save failed.");
+        return false;
+      }
     }
-  }
 
-  // 🔥 slight delay prevents UI race condition
-  setTimeout(() => {
+    rememberRecentCategory(categoryName);
     goNext();
-  }, 0);
+    showToast(`Saved ${categoryName}.`, {
+      actionLabel: "Undo",
+      onAction: async () => {
+        const newCategory = item.Category;
+        const newSplits = clonePlainValue(item.Splits || []);
+        const newReviewStatus = item.ReviewStatus;
+        const newDeductionStatus = item.DeductionStatus;
+        const newReviewNote = item.ReviewNote;
+        item.Category = previousCategory;
+        item.Splits = clonePlainValue(previousSplits);
+        item.ReviewStatus = previousReviewStatus;
+        item.DeductionStatus = previousDeductionStatus;
+        item.ReviewNote = previousReviewNote;
+        updateTotals();
+        updateProgress();
+
+        if(item.id){
+          const { error } = await Api.updateTransaction(item.id, {
+            category: previousCategory || "",
+            splits: previousSplits,
+            review_status: previousReviewStatus || "",
+            deduction_status: previousDeductionStatus || "",
+            review_note: previousReviewNote || "",
+          });
+          if(error){
+            item.Category = newCategory;
+            item.Splits = newSplits;
+            item.ReviewStatus = newReviewStatus;
+            item.DeductionStatus = newDeductionStatus;
+            item.ReviewNote = newReviewNote;
+            updateTotals();
+            updateProgress();
+            showToast("Undo could not be saved.");
+            return;
+          }
+        }
+
+        currentIndex = savedIndex;
+        showCard();
+        showToast("Category change undone.");
+        announceStatus("Category change undone.");
+      },
+    });
+    announceStatus(`${categoryName} saved.`);
+    return true;
+  } finally {
+    categorySaveInFlight = false;
+    if(categorySaveTransactionId === categoryMutationId) categorySaveTransactionId = "";
+    item.CategorySavePending = false;
+    updateProgress();
+    if(data[currentIndex] === item) showCard();
+  }
 }
 
 const SplitState = {
@@ -3099,7 +4306,9 @@ const SplitState = {
     max: Infinity,
     onChange: null,
     onConfirm: null,
-    onCancel: null
+    onCancel: null,
+    triggerElement: null,
+    obscuredDialog: null
   }
 };
 
@@ -3397,8 +4606,8 @@ function parseReceiptInstantSavingsTotal(rawReceiptText){
   }, 0);
 }
 
-function getAssignedReceiptDiscount(){
-  return (SplitState.detectedParsedItems || []).reduce((sum, parsed) => {
+function getAssignedReceiptDiscount(parsedItems = SplitState.detectedParsedItems){
+  return (parsedItems || []).reduce((sum, parsed) => {
     const discount = Number(parsed?.instant_savings_discount);
     return Number.isFinite(discount) ? sum + discount : sum;
   }, 0);
@@ -3525,8 +4734,7 @@ function validateReceiptMath(parsedItems, receiptTotals, options = {}){
 function calculateSplitStats(item){
   const totalAmount = normalizeMoney(item?.Amount);
   const allocated = (item.Splits || []).reduce((sum, s) => sum + Math.round(normalizeMoney(s.Amount) * 100), 0) / 100;
-  const receiptDiscount = getEffectiveReceiptDiscount(item);
-  const remaining = parseFloat((totalAmount - allocated - receiptDiscount).toFixed(2));
+  const remaining = parseFloat((totalAmount - allocated).toFixed(2));
   return { allocated, remaining, totalAmount };
 }
 
@@ -3576,7 +4784,7 @@ function renderSplitTotals(item){
   return `
     <div id="remainingBar" class="splitTotalsCard">
       <div class="splitMetric">Total<strong>$${totalAmount.toFixed(2)}</strong></div>
-      ${receiptDiscount > 0 ? `<div class="splitMetric">Discounts<strong>-${Utils.money(receiptDiscount).replace("$", "$")}</strong></div>` : ""}
+      ${receiptDiscount > 0 ? `<div class="splitMetric">Receipt discounts<strong>${Utils.money(receiptDiscount)} allocated in item costs</strong></div>` : ""}
       <div class="splitMetric">Allocated<strong>$${allocated.toFixed(2)}</strong></div>
       <div class="splitMetric remaining ${remainingClass}">Remaining<strong>$${remaining.toFixed(2)}</strong></div>
     </div>
@@ -3655,13 +4863,30 @@ async function analyzeSplitReceipt(){
     return;
   }
 
+  const receiptMutationId = beginReceiptMutation(
+    item,
+    "Wait for the current receipt change to finish before analyzing it."
+  );
+  if(!receiptMutationId) return;
+
+  const analysisTransactionId = String(item.id);
+  let modalTaskId = 0;
+  const isCurrentAnalysis = () => (
+    modalTaskId !== 0
+    && isCurrentModalAsyncTask(modalTaskId)
+    && data[currentIndex] === item
+    && String(data[currentIndex]?.id || "") === analysisTransactionId
+  );
+
   try {
     modalTitle.innerText = "Analyzing Receipt";
     modalContent.innerHTML = `<div class="small" style="padding:14px;">Preparing receipt image…</div>`;
     setModalBackAction(() => openSplitModal());
     openModal();
+    modalTaskId = beginModalAsyncTask();
 
     const repairedReceipt = await repairAttachedReceiptForAnalysis(item);
+    if(!isCurrentAnalysis()) return;
     modalContent.innerHTML = `<div class="small" style="padding:14px;">${repairedReceipt ? "Converted receipt to JPEG. Extracting receipt line items…" : "Extracting receipt line items…"}</div>`;
 
     const payload = {
@@ -3671,6 +4896,7 @@ async function analyzeSplitReceipt(){
     debugReceipt("analyze-receipt payload:", payload);
 
     const { response, result } = await invokeEdgeFunction("analyze-receipt", payload);
+    if(!isCurrentAnalysis()) return;
 
     const rawReceiptText = String(result?.debug?.raw_receipt_text || "");
     const detectedMerchant = String(result?.merchant || result?.debug?.merchant || "misc").trim() || "misc";
@@ -3720,7 +4946,7 @@ async function analyzeSplitReceipt(){
     const detectedInstantSavingsTotal = Number.isFinite(serverInstantSavingsTotal)
       ? serverInstantSavingsTotal
       : parseReceiptInstantSavingsTotal(rawReceiptText);
-    const assignedInstantSavingsTotal = getAssignedReceiptDiscount();
+    const assignedInstantSavingsTotal = getAssignedReceiptDiscount(parsedItems);
     const unassignedReceiptDiscount = Math.max(0, parseFloat((detectedInstantSavingsTotal - assignedInstantSavingsTotal).toFixed(2)));
     const receiptMathValidation = validateReceiptMath(parsedItems, receiptTotals, {
       merchant: detectedMerchant,
@@ -3797,6 +5023,16 @@ async function analyzeSplitReceipt(){
       return;
     }
 
+    const taxSplitChanged = syncDetectedTaxSplit(item, receiptTotals.tax);
+    if(taxSplitChanged){
+      const saved = await persistSplitItem(item);
+      if(!isCurrentAnalysis()) return;
+      if(!saved){
+        openSplitModal();
+        return;
+      }
+    }
+
     SplitState.detectedItemNumbers = itemNumbers;
     SplitState.detectedMerchant = detectedMerchant;
     SplitState.detectedParsedItems = parsedItems;
@@ -3810,24 +5046,36 @@ async function analyzeSplitReceipt(){
     SplitState.receiptMathValidation = receiptMathValidation;
     SplitState.receiptNameDrafts = {};
 
-    const taxSplitChanged = syncDetectedTaxSplit(item, receiptTotals.tax);
-    if(taxSplitChanged){
-      await persistSplitItem(item);
-    }
-
     storeReceiptAnalysisCache(item);
     openDetectedReceiptItemsModal();
   } catch (error) {
+    if(!isCurrentAnalysis()) return;
     console.error("Receipt analysis error:", error);
     alert("Unable to analyze receipt.");
     openSplitModal();
+  } finally {
+    finishReceiptMutation(item, receiptMutationId);
   }
+}
+
+function isDetectedReceiptContextCurrent(){
+  const item = data[currentIndex];
+  return Boolean(
+    item?.id
+    && SplitState.detectedTransactionId
+    && String(item.id) === String(SplitState.detectedTransactionId)
+  );
 }
 
 function openDetectedReceiptItemsModal(){
   setModalBackAction(() => openSplitModal());
   const item = data[currentIndex];
   if(!item) return;
+  if(!isDetectedReceiptContextCurrent()){
+    showToast("That receipt analysis no longer matches the selected transaction.");
+    openSplitModal();
+    return;
+  }
 
   const itemNumbers = SplitState.detectedItemNumbers || [];
   const parsedItemsByProduct = new Map(
@@ -3852,9 +5100,27 @@ function openDetectedReceiptItemsModal(){
       : null;
   };
 
-  const getDetectedItemAmount = (itemNumber) => {
+  const detectedBaseAmounts = new Map(itemNumbers.map((itemNumber) => {
     const parsed = parsedItemsByProduct.get(itemNumber);
-    return getNetDetectedItemAmount(parsed, lineItemPrices[itemNumber]);
+    return [itemNumber, getNetDetectedItemAmount(parsed, lineItemPrices[itemNumber])];
+  }));
+  const detectedBaseCents = itemNumbers.map((itemNumber) =>
+    Math.max(0, Domain.moneyToCents(detectedBaseAmounts.get(itemNumber)))
+  );
+  const detectedBaseTotalCents = detectedBaseCents.reduce((sum, cents) => sum + cents, 0);
+  const unassignedDiscountCents = Math.min(
+    Math.max(0, Domain.moneyToCents(receiptDiscount)),
+    detectedBaseTotalCents
+  );
+  const detectedDiscountShares = unassignedDiscountCents > 0 && detectedBaseTotalCents > 0
+    ? Domain.allocateCents(unassignedDiscountCents, detectedBaseCents)
+    : detectedBaseCents.map(() => 0);
+
+  const getDetectedItemAmount = (itemNumber) => {
+    const index = itemNumbers.indexOf(itemNumber);
+    const baseCents = detectedBaseCents[index];
+    if(!Number.isFinite(baseCents) || baseCents <= 0) return null;
+    return Domain.centsToAmount(Math.max(0, baseCents - (detectedDiscountShares[index] || 0)));
   };
 
   const getAssignedForItem = (itemNumber) => {
@@ -3866,7 +5132,7 @@ function openDetectedReceiptItemsModal(){
   };
 
   const listHtml = itemNumbers.length
-    ? `<div style="display:grid;gap:8px;">${itemNumbers.map((num) => {
+    ? `<div style="display:grid;gap:8px;">${itemNumbers.map((num, detectedIndex) => {
       const parsed = parsedItemsByProduct.get(num) || (Number.isFinite(lineItemPrices[num])
         ? { quantity: 1, unit_price: lineItemPrices[num], total_price: lineItemPrices[num] }
         : null);
@@ -3875,8 +5141,9 @@ function openDetectedReceiptItemsModal(){
       const assigned = getAssignedForItem(num);
       const assignedCategories = (item.Splits || []).filter((split) => String(split?.SourceProductNumber || "") === String(num)).map((split) => split?.Category).filter(Boolean);
       const displayCategory = assignedCategories.length ? assignedCategories[assignedCategories.length - 1] : "Uncategorized";
+      const allocatedReceiptDiscount = Domain.centsToAmount(detectedDiscountShares[detectedIndex] || 0);
       const purchaseLine = parsed
-        ? `${parsed.quantity} @ ${Utils.money(parsed.unit_price)} = ${Utils.money(parsed.total_price)}${Number.isFinite(parsed.instant_savings_discount) ? ` less ${Utils.money(parsed.instant_savings_discount)} instant savings` : ""}`
+        ? `${parsed.quantity} @ ${Utils.money(parsed.unit_price)} = ${Utils.money(parsed.total_price)}${Number.isFinite(parsed.instant_savings_discount) ? ` less ${Utils.money(parsed.instant_savings_discount)} item discount` : ""}${allocatedReceiptDiscount > 0 ? ` less ${Utils.money(allocatedReceiptDiscount)} allocated receipt discount` : ""}`
         : null;
       const displayName = resolved?.product_name || parsed?.receipt_label || "Name unavailable";
       const nameMeta = resolved?.source
@@ -3984,7 +5251,7 @@ function openDetectedItemNameModal(itemNumber){
     || "";
   const nameHelpText = isSyntheticReceiptItemId(normalized)
     ? "Use this when the detected receipt line name is wrong or too vague. Saving verifies this receipt line for the current transaction."
-    : "Use this when the detected name is wrong or too vague. Saving here creates a verified mapping for future receipts.";
+    : "Use this when the detected name is wrong or too vague. Saving creates a private verified mapping for your future receipts.";
 
   modalTitle.innerText = `Edit Product Name • ${normalized}`;
   modalContent.innerHTML = `
@@ -4025,7 +5292,6 @@ async function confirmDetectedItemName(itemNumber){
     merchant: SplitState.detectedMerchant || "any",
     itemNumber: normalized,
     newProductName: productName,
-    previousProductName: resolved?.product_name || "",
     reason: "Confirmed from receipt analysis",
   });
 }
@@ -4036,7 +5302,6 @@ async function saveDetectedItemName(itemNumber){
   const reasonInput = document.getElementById("detectedItemReasonInput");
   const newProductName = String(nameInput?.value || "").trim();
   const reason = String(reasonInput?.value || "").trim();
-  const previousProductName = String(SplitState.detectedResolvedProducts?.[normalized]?.product_name || "").trim();
 
   if(!normalized || !newProductName){
     alert("Enter a product name before saving.");
@@ -4054,16 +5319,14 @@ async function saveDetectedItemName(itemNumber){
     merchant: SplitState.detectedMerchant || "any",
     itemNumber: normalized,
     newProductName,
-    previousProductName,
     reason,
   });
 }
 
-async function saveVerifiedProductName({ merchant, itemNumber, newProductName, previousProductName, reason }){
+async function saveVerifiedProductName({ merchant, itemNumber, newProductName, reason }){
   const normalizedMerchant = String(merchant || "any").trim() || "any";
   const normalized = String(itemNumber || "").trim();
   const cleanName = String(newProductName || "").replace(/\s+/g, " ").trim();
-  const oldName = String(previousProductName || "").replace(/\s+/g, " ").trim();
   const cleanReason = String(reason || "").replace(/\s+/g, " ").trim();
 
   if(!normalized || !cleanName){
@@ -4072,34 +5335,26 @@ async function saveVerifiedProductName({ merchant, itemNumber, newProductName, p
   }
 
   try {
-    const { error: lookupError } = await supabaseClient
-      .from("product_lookup")
-      .upsert({
-        merchant: normalizedMerchant,
-        item_number: normalized,
-        product_name: cleanName,
-        verified_by_user: true
-      }, { onConflict: "merchant,item_number" });
-
-    if(lookupError) throw lookupError;
-
-    const { error: auditError } = await supabaseClient
-      .from("product_lookup_audit")
-      .insert({
-        merchant: normalizedMerchant,
-        item_number: normalized,
-        previous_product_name: oldName || null,
-        new_product_name: cleanName,
-        reason: cleanReason || null
+    const { data: savedRows, error: lookupError } = await supabaseClient
+      .rpc("set_owned_product_lookup", {
+        p_merchant: normalizedMerchant,
+        p_item_number: normalized,
+        p_product_name: cleanName,
+        p_reason: cleanReason || null
       });
 
-    if(auditError) console.warn("Product lookup audit insert failed", auditError);
+    if(lookupError) throw lookupError;
+    const savedLookup = Array.isArray(savedRows) ? savedRows[0] : savedRows;
+    const savedProductName = String(savedLookup?.product_name || "").trim();
+    if(!savedProductName){
+      throw new Error("The product-name save returned no authoritative row.");
+    }
 
     const parsed = (SplitState.detectedParsedItems || []).find((entry) => String(entry?.product_number || "") === normalized);
     SplitState.detectedResolvedProducts = {
       ...(SplitState.detectedResolvedProducts || {}),
       [normalized]: {
-        product_name: cleanName,
+        product_name: savedProductName,
         source: "verified_lookup",
         confidence: "high",
         ...(parsed?.receipt_label ? { receipt_label: parsed.receipt_label } : {})
@@ -4107,7 +5362,7 @@ async function saveVerifiedProductName({ merchant, itemNumber, newProductName, p
     };
     storeReceiptAnalysisCache(data[currentIndex]);
 
-    alert("Verified product name saved.");
+    alert("Verified product name saved privately for your account.");
     openDetectedReceiptItemsModal();
     return true;
   } catch(error){
@@ -4144,6 +5399,12 @@ function markSyntheticReceiptItemNameVerified(itemNumber, productName){
 }
 
 async function applyDetectedItemCategory(itemNumber, category){
+  const item = data[currentIndex];
+  if(!item || !isDetectedReceiptContextCurrent()){
+    showToast("That receipt analysis no longer matches the selected transaction.");
+    return;
+  }
+
   const normalized = String(itemNumber || "").trim();
   if(!normalized){
     alert("Missing detected item number.");
@@ -4174,8 +5435,9 @@ async function applyDetectedItemCategory(itemNumber, category){
     sourceMerchant: SplitState.detectedMerchant || "misc",
     sourceIdentifierType: parsed?.identifier_type || "unknown"
   });
+  if(data[currentIndex] !== item || !isDetectedReceiptContextCurrent()) return;
   if(success){
-    storeReceiptAnalysisCache(data[currentIndex]);
+    storeReceiptAnalysisCache(item);
     openDetectedReceiptItemsModal();
   }
 }
@@ -4298,12 +5560,23 @@ async function removeSplitAtIndex(index){
   if(!item || !item.Splits || !item.Splits[index]) return;
   const previousSplits = clonePlainValue(item.Splits);
   const previousCategory = item.Category;
+  const previousReviewStatus = item.ReviewStatus;
+  const previousDeductionStatus = item.DeductionStatus;
+  const previousReviewNote = item.ReviewNote;
   item.Splits.splice(index, 1);
-  if(!item.Splits.length) item.Category = "";
+  if(!item.Splits.length){
+    item.Category = "";
+    item.ReviewStatus = "";
+    item.DeductionStatus = "";
+    item.ReviewNote = "";
+  }
   const persisted = await persistSplitItem(item);
   if(!persisted){
     item.Splits = previousSplits;
     item.Category = previousCategory;
+    item.ReviewStatus = previousReviewStatus;
+    item.DeductionStatus = previousDeductionStatus;
+    item.ReviewNote = previousReviewNote;
     refreshSplitWorkflowUI(item);
   }
 }
@@ -4393,9 +5666,15 @@ async function resetSplits(){
   const item = data[currentIndex];
   const previousSplits = Array.isArray(item.Splits) ? clonePlainValue(item.Splits) : [];
   const previousCategory = item.Category;
+  const previousReviewStatus = item.ReviewStatus;
+  const previousDeductionStatus = item.DeductionStatus;
+  const previousReviewNote = item.ReviewNote;
 
   item.Splits = [];
   item.Category = "";
+  item.ReviewStatus = "";
+  item.DeductionStatus = "";
+  item.ReviewNote = "";
 
   updateRemainingUI();
 
@@ -4410,12 +5689,18 @@ showCard();
   if(item.id){
     const { error } = await Api.updateTransaction(item.id, {
       category: "",
-      splits: []
+      splits: [],
+      review_status: "",
+      deduction_status: "",
+      review_note: "",
     });
 
     if(error){
       item.Splits = previousSplits;
       item.Category = previousCategory;
+      item.ReviewStatus = previousReviewStatus;
+      item.DeductionStatus = previousDeductionStatus;
+      item.ReviewNote = previousReviewNote;
       updateRemainingUI();
       updateTotals();
       updateProgress();
@@ -4446,23 +5731,45 @@ function initKeypad(){
 
 function openNumericKeypad({ title = "Enter amount", initial = 0, max = Infinity, onChange, onConfirm, onCancel } = {}){
   initKeypad();
+  SplitState.keypad.triggerElement = document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : null;
+  SplitState.keypad.obscuredDialog = obscureDialog(
+    SplitState.keypad.triggerElement?.closest?.("[role='dialog']")
+  );
   SplitState.keypad.value = initial > 0 ? Number(initial).toFixed(2) : "";
   SplitState.keypad.max = max;
   SplitState.keypad.onChange = onChange || null;
   SplitState.keypad.onConfirm = onConfirm || null;
   SplitState.keypad.onCancel = onCancel || null;
   if(keypadTitle) keypadTitle.innerText = title;
-  if(keypadOverlay) keypadOverlay.classList.add("open");
+  if(keypadOverlay){
+    keypadOverlay.classList.add("open");
+    keypadOverlay.setAttribute("aria-hidden", "false");
+  }
   updateKeypadDisplay();
+  window.setTimeout(() => getFocusableElements(keypadOverlay)[0]?.focus?.(), 0);
 }
 
-function closeNumericKeypad(silent = false){
+function closeNumericKeypad(silent = false, restoreFocus = true){
   if(!silent && typeof SplitState.keypad.onCancel === "function") SplitState.keypad.onCancel();
-  if(keypadOverlay) keypadOverlay.classList.remove("open");
+  if(keypadOverlay){
+    keypadOverlay.classList.remove("open");
+    keypadOverlay.setAttribute("aria-hidden", "true");
+  }
+  const trigger = SplitState.keypad.triggerElement;
+  const obscuredDialog = SplitState.keypad.obscuredDialog;
+  restoreObscuredDialog(obscuredDialog);
   SplitState.keypad.onChange = null;
   SplitState.keypad.onConfirm = null;
   SplitState.keypad.onCancel = null;
+  SplitState.keypad.triggerElement = null;
+  SplitState.keypad.obscuredDialog = null;
   if(keypadHint) keypadHint.innerText = "";
+  if(restoreFocus){
+    if(trigger?.isConnected) trigger.focus?.();
+    else getFocusableElements(obscuredDialog?.dialog)[0]?.focus?.();
+  }
 }
 
 function handleKeypadBackdrop(event){
@@ -4641,14 +5948,16 @@ async function applySplit(category, amount, options = {}){
   if (!item.Splits) item.Splits = [];
   const previousSplits = Array.isArray(item.Splits) ? clonePlainValue(item.Splits) : [];
   const previousCategory = item.Category;
+  const previousReviewStatus = item.ReviewStatus;
+  const previousDeductionStatus = item.DeductionStatus;
+  const previousReviewNote = item.ReviewNote;
   const sourceProductNumber = String(options.sourceProductNumber || "").trim();
   if(sourceProductNumber){
     item.Splits = item.Splits.filter((split) => String(split?.SourceProductNumber || "") !== sourceProductNumber);
   }
 
   let total = item.Splits.reduce((sum, s) => sum + Math.round(normalizeMoney(s.Amount) * 100), 0) / 100;
-  const receiptDiscount = getEffectiveReceiptDiscount(item);
-  const remaining = parseFloat((normalizeMoney(item.Amount) - total - receiptDiscount).toFixed(2));
+  const remaining = parseFloat((normalizeMoney(item.Amount) - total).toFixed(2));
 
   if(amount > remaining + 0.01){
     item.Splits = previousSplits;
@@ -4667,6 +5976,9 @@ async function applySplit(category, amount, options = {}){
 
   SplitState.splitSaveInFlight = true;
   try {
+    item.ReviewStatus = "";
+    item.DeductionStatus = "";
+    item.ReviewNote = "";
     item.Splits.push({
       Category: categoryName,
       Amount: parseFloat(amount.toFixed(2)),
@@ -4684,11 +5996,15 @@ async function applySplit(category, amount, options = {}){
     if(!persisted){
       item.Splits = previousSplits;
       item.Category = previousCategory;
+      item.ReviewStatus = previousReviewStatus;
+      item.DeductionStatus = previousDeductionStatus;
+      item.ReviewNote = previousReviewNote;
       refreshSplitWorkflowUI(item);
       return false;
     }
 
     setTimeout(() => { SplitState.highlightedIndex = null; }, 420);
+    rememberRecentCategory(categoryName);
     return true;
   } finally {
     SplitState.splitSaveInFlight = false;
@@ -4696,85 +6012,75 @@ async function applySplit(category, amount, options = {}){
 }
 
 function pickCategory(amount){
-
-  return new Promise(resolve => {
-
+  return new Promise((resolve) => {
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const obscuredDialog = obscureDialog(trigger?.closest?.("[role='dialog']"));
     const overlay = document.createElement("div");
-
-    overlay.style.position = "fixed";
-    overlay.style.borderTop = "1px solid #eee";
-overlay.style.backdropFilter = "blur(6px)";
-    overlay.style.bottom = "0";
-    overlay.style.left = "0";
-    overlay.style.width = "100%";
-    overlay.style.maxHeight = "50vh"; // 👈 less aggressive
-overlay.style.padding = "12px 12px 20px 12px"; // 👈 bottom breathing room
-overlay.style.boxSizing = "border-box";
-overlay.style.paddingBottom = "env(safe-area-inset-bottom, 20px)";
-    overlay.style.background = "white";
-    overlay.style.borderTopLeftRadius = "16px";
-    overlay.style.borderTopRightRadius = "16px";
-    overlay.style.boxShadow = "0 -4px 20px rgba(0,0,0,.2)";
-
-    overlay.style.overflowY = "auto";
-  overlay.style.zIndex = "400000"; // 👈 ALWAYS on top
-
-    let html = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <h3 style="margin:0;">Select Category</h3>
-        <button onclick="closeCategoryPicker()" style="
-          background:#c62828;
-          color:white;
-          border:none;
-          padding:6px 10px;
-          border-radius:8px;
-        ">← Back</button>
-      </div>
-
-      <div style="margin-bottom:10px; font-size:14px;">
-        <strong>Amount:</strong> $${amount.toFixed(2)}
+    overlay.className = "splitCategoryPickerOverlay";
+    overlay.innerHTML = `
+      <div class="splitCategoryPickerSheet" role="dialog" aria-modal="true" aria-labelledby="splitCategoryPickerTitle">
+        <div class="splitCategoryPickerHeader">
+          <div>
+            <h3 id="splitCategoryPickerTitle">Select Category</h3>
+            <div class="small">Split amount: ${Utils.money(amount)}</div>
+          </div>
+          <button type="button" class="splitCategoryPickerClose" aria-label="Close category picker">← Back</button>
+        </div>
+        <label class="categorySearchLabel">
+          Search categories
+          <input type="search" class="splitCategorySearch" placeholder="Try raw materials, freight, software…">
+        </label>
+        <div class="splitCategoryPickerList">
+          ${categories.map((category) => `
+            <div class="categoryPickerRow" data-category-row="${escapeHtml(`${category.name} ${stripHtml(category.description || "")}`.toLowerCase())}">
+              <button type="button" class="category-btn ${category.class}" data-pick-category="${escapeHtml(category.name)}" style="text-align:left;">
+                ${escapeHtml(category.name)}
+              </button>
+              <button type="button" class="touchButton categoryInfoInline" data-category-info="${escapeHtml(category.name)}" aria-label="About ${escapeHtml(category.name)}">i</button>
+            </div>
+          `).join("")}
+          <div class="emptyState splitCategoryEmpty" hidden>No categories match that search.</div>
+        </div>
       </div>
     `;
 
-    categories.forEach(c=>{
-      html += `
-        <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px;">
+    const finish = (value) => {
+      if(overlay.isConnected) overlay.remove();
+      restoreObscuredDialog(obscuredDialog);
+      trigger?.focus?.();
+      resolve(value);
+    };
 
-  <button class="category-btn ${c.class}"
-    style="flex:1; min-width:0;"
-    onclick="selectCategory(${htmlJsString(c.name)})">
-    ${escapeHtml(c.name)}
-  </button>
-
-  <button onclick="showCategoryInfo(${htmlJsString(c.name)})" style="
-    flex-shrink:0;
-    width:36px;
-    height:36px;
-    border-radius:50%;
-    border:none;
-    background:#eee;
-    font-weight:bold;
-  ">i</button>
-
-</div>
-      `;
+    overlay.querySelector(".splitCategoryPickerClose")?.addEventListener("click", () => finish(null));
+    overlay.addEventListener("click", (event) => {
+      if(event.target === overlay) finish(null);
+      const categoryButton = event.target.closest("[data-pick-category]");
+      if(categoryButton) finish(categoryButton.dataset.pickCategory || null);
+      const infoButton = event.target.closest("[data-category-info]");
+      if(infoButton) showCategoryInfo(infoButton.dataset.categoryInfo);
+    });
+    overlay.addEventListener("keydown", (event) => {
+      if(event.key === "Escape"){
+        event.preventDefault();
+        event.stopPropagation();
+        finish(null);
+        return;
+      }
+      trapKeyboardFocus(event, overlay);
+    });
+    overlay.querySelector(".splitCategorySearch")?.addEventListener("input", (event) => {
+      const query = String(event.target.value || "").trim().toLowerCase();
+      const rows = [...overlay.querySelectorAll("[data-category-row]")];
+      rows.forEach((row) => {
+        row.hidden = Boolean(query) && !String(row.dataset.categoryRow || "").includes(query);
+      });
+      const empty = overlay.querySelector(".splitCategoryEmpty");
+      if(empty) empty.hidden = rows.some((row) => !row.hidden);
     });
 
-    overlay.innerHTML = html;
     document.body.appendChild(overlay);
-
-    window.selectCategory = (name)=>{
-      document.body.removeChild(overlay);
-      resolve(name);
-    };
-
-    window.closeCategoryPicker = ()=>{
-      document.body.removeChild(overlay);
-      resolve(null); // ← THIS IS THE FIX (escape hatch)
-    };
-
+    overlay.querySelector(".splitCategorySearch")?.focus();
   });
-
 }
 
 /* Category Breakdown Modal */
@@ -4788,75 +6094,59 @@ function showCategoryBreakdown(categoryName){
   const visible = getVisibleIndexes();
 
   visible.forEach(i => {
-
     const d = data[i];
-
-    // Normalize main category
-    let normalizedCategory = normalizeCategoryName(d.Category);
-
-    if(normalizedCategory === categoryName){
-      currentCategoryBreakdownRows.push({
-        index: i,
-        Date: d.Date,
-        LineItemTitle: d.Title || "",
-        VendorDescription: d.Vendor || d.Title || "",
-        Category: normalizedCategory || "",
-        Amount: normalizeMoney(d.Amount),
-        Notes: d.Notes || d.notes || "",
-        ReceiptAttached: !!d.receipt_url
-      });
+    const matchingRows = buildExportRows([i]).filter((row) =>
+      row.Category === categoryName
+    );
+    matchingRows.forEach((row) => {
+      currentCategoryBreakdownRows.push({ index: i, ...row });
+      const splitKind = String(row["Split Transaction"] || "No");
+      const splitLabel = splitKind === "No"
+        ? ""
+        : splitKind === "Yes"
+        ? " (Split)"
+        : ` (${splitKind})`;
+      const readinessLabel = row["Workflow Readiness"] === "export_ready"
+        ? "Ready"
+        : "Review";
       html += `
-        <div class="modalItem" onclick="jumpToItem(${i})">
-          ${escapeHtml(d.Title || d.Vendor || "Untitled Transaction")} — $${normalizeMoney(d.Amount).toFixed(2)}
-        </div>
+        <button type="button" class="modalItem" onclick="jumpToItem(${i})">
+          ${escapeHtml(d.Title || d.Vendor || "Untitled Transaction")}${escapeHtml(splitLabel)} — ${Utils.money(row.Amount)}
+          <span class="small">${escapeHtml(readinessLabel)}</span>
+        </button>
       `;
-    }
-
-    // Normalize splits
-    if(d.Splits && d.Splits.length){
-      d.Splits.forEach(s => {
-
-        let splitCategory = normalizeCategoryName(s.Category);
-
-        if(splitCategory === categoryName){
-          currentCategoryBreakdownRows.push({
-            index: i,
-            Date: d.Date,
-            LineItemTitle: d.Title || "",
-            VendorDescription: d.Vendor || d.Title || "",
-            Category: splitCategory || "",
-            Amount: normalizeMoney(s.Amount),
-            Notes: d.Notes || d.notes || "",
-            ReceiptAttached: !!d.receipt_url
-          });
-          html += `
-            <div class="modalItem" onclick="jumpToItem(${i})">
-              ${escapeHtml(d.Title || d.Vendor || "Untitled Transaction")} (Split) — $${normalizeMoney(s.Amount).toFixed(2)}
-            </div>
-          `;
-        }
-
-      });
-    }
-
+    });
   });
 
   const exportDisabled = currentCategoryBreakdownRows.length === 0 ? "disabled" : "";
+  const notReadyCount = currentCategoryBreakdownRows.filter((row) =>
+    row["Workflow Readiness"] !== "export_ready"
+  ).length;
   modalTitle.innerHTML = `
     <div class="breakdownTitleRow">
       <span>${escapeHtml(categoryName)} Transactions</span>
-      <button class="breakdownExportBtn" onclick="exportCurrentCategoryBreakdown()" ${exportDisabled}>Export to Excel</button>
+      <button class="breakdownExportBtn" onclick="exportCurrentCategoryBreakdown()" ${exportDisabled}>Export Review Detail</button>
     </div>
   `;
 
   if(!html) html = "No transactions in this category.";
 
-  modalContent.innerHTML = html;
+  modalContent.innerHTML = `
+    <div class="preflightWarning">
+      This is a review-detail view, not a ready-only tax export. It preserves transaction IDs, receipt proof, readiness, and review issues.
+      ${notReadyCount ? `${notReadyCount} row${notReadyCount === 1 ? "" : "s"} still require review.` : "All rows in this category are currently export-ready."}
+    </div>
+    ${html}
+  `;
   openModal();
 }
 
 function toExcelDateValue(value){
   if(!value) return "";
+  const source = String(value).trim();
+  const dateOnly = Domain?.parseDateOnlyAsUtc?.(source);
+  if(dateOnly) return dateOnly;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(source)) return value;
   const parsed = new Date(value);
   if(Number.isNaN(parsed.getTime())) return value;
   return parsed;
@@ -4875,30 +6165,74 @@ function buildExportRows(indexes = getVisibleIndexes()){
 
   indexes.forEach((index) => {
     const item = data[index];
-    if(!item) return;
+    if(!item || item.AccountingExcluded === true) return;
+    const readiness = getReadinessAssessment(item);
+    const bookYear = getTransactionBookYear(item);
 
     const base = {
+      "Transaction ID": item.id || "",
       Date: toExcelDateValue(item.Date),
       Vendor: item.Vendor || "",
       Description: item.Title || "",
       Institution: item.Institution || "",
       "Receipt Attached": !!item.receipt_url ? "Yes" : "No",
+      "Receipt File Reference": item.receipt_url || "",
+      "Receipt Verified": item.receipt_verified ? "Yes" : "No",
+      "Receipt Verified At": item.receipt_verified_at ? toExcelDateValue(item.receipt_verified_at) : "",
+      "Receipt Verified By": item.receipt_verified_by || "",
       Notes: item.Notes || item.notes || "",
       "Transaction Amount": normalizeMoney(item.Amount),
-      "Tax Year": DEFAULT_TAX_YEAR,
+      "Book Year (from transaction date)": bookYear || "",
+      "Tax Year Override": "",
+      "Tax Year Status": bookYear ? "Derived - tax treatment may assign a different year" : "Review required",
+      "Workflow Readiness": readiness.state,
+      "Readiness Issues": (readiness.reasons || []).join(" | "),
       "Review Status": item.ReviewStatus || "",
       "Deduction Status": item.DeductionStatus || "",
       "Review Note": item.ReviewNote || "",
       Source: item.Source || "",
+      "Source Pending": item.Pending ? "Yes" : "No",
       "Amazon Business Order ID": item.AmazonBusinessOrderId || "",
       "Amazon Business Line Item Key": item.AmazonBusinessLineItemKey || "",
     };
 
     if(Array.isArray(item.Splits) && item.Splits.length){
+      const invalidSplitAllocations = item.Splits.filter((split) =>
+        !Domain?.isValidSplitAllocation?.(split)
+      );
+      if(invalidSplitAllocations.length){
+        const categoryName = "Needs Review";
+        const taxMeta = getCategoryTaxMetadata(categoryName, item);
+        rows.push({
+          ...base,
+          Category: categoryName,
+          "Original Category": [...new Set(item.Splits.map((split) =>
+            String(split?.Category || "").trim()
+          ).filter(Boolean))].join(" | "),
+          "Category Status": "Invalid split allocations - review required",
+          Amount: normalizeMoney(item.Amount),
+          "Split Transaction": "Invalid allocations",
+          "Source Product Number": "",
+          "Source Merchant": "",
+          "Source Identifier Type": "",
+          "Review Status": "Needs Review",
+          "Deduction Status": "",
+          "Review Note": "One or more split amounts is missing, invalid, zero, or negative. The full source purchase is held in Needs Review so tax buckets remain reconciled.",
+          "Tax Treatment": taxMeta.tax_treatment,
+          "Tax Group": taxMeta.tax_group,
+          "Deduction Treatment": taxMeta.deduction_treatment,
+          "Inventory Cost Bucket": "",
+          "COGS Rollforward Input": "",
+          "Schedule C Reference": taxMeta.schedule_c_reference,
+          "Tax Note": taxMeta.tax_note,
+        });
+        return;
+      }
+
       item.Splits.forEach((split) => {
         const rawCategoryName = String(split.Category || "Needs Review").trim() || "Needs Review";
         const categoryName = normalizeCategoryName(rawCategoryName);
-        const taxMeta = getCategoryTaxMetadata(categoryName);
+        const taxMeta = getCategoryTaxMetadata(categoryName, item);
         rows.push({
           ...base,
           Category: categoryName,
@@ -4915,16 +6249,47 @@ function buildExportRows(indexes = getVisibleIndexes()){
           "Tax Treatment": taxMeta.tax_treatment,
           "Tax Group": taxMeta.tax_group,
           "Deduction Treatment": taxMeta.deduction_treatment,
+          "Inventory Cost Bucket": taxMeta.inventory_cost_bucket || "",
+          "COGS Rollforward Input": taxMeta.cogs_rollforward_line || "",
           "Schedule C Reference": taxMeta.schedule_c_reference,
           "Tax Note": taxMeta.tax_note,
         });
       });
+
+      const splitBalance = Domain?.calculateSplitBalance
+        ? Domain.calculateSplitBalance(item.Amount, item.Splits)
+        : null;
+      if(splitBalance?.balanceCents){
+        const categoryName = "Needs Review";
+        const taxMeta = getCategoryTaxMetadata(categoryName, item);
+        rows.push({
+          ...base,
+          Category: categoryName,
+          "Original Category": "",
+          "Category Status": "Incomplete split allocation",
+          Amount: Domain.centsToAmount(splitBalance.balanceCents),
+          "Split Transaction": "Remainder",
+          "Source Product Number": "",
+          "Source Merchant": "",
+          "Source Identifier Type": "",
+          "Review Status": "Needs Review",
+          "Deduction Status": "",
+          "Review Note": `Split allocations are out of balance by ${splitBalance.balanceCents} cents.`,
+          "Tax Treatment": taxMeta.tax_treatment,
+          "Tax Group": taxMeta.tax_group,
+          "Deduction Treatment": taxMeta.deduction_treatment,
+          "Inventory Cost Bucket": "",
+          "COGS Rollforward Input": "",
+          "Schedule C Reference": taxMeta.schedule_c_reference,
+          "Tax Note": taxMeta.tax_note,
+        });
+      }
       return;
     }
 
     const rawCategoryName = String(item.Category || "Needs Review").trim() || "Needs Review";
     const categoryName = normalizeCategoryName(rawCategoryName);
-    const taxMeta = getCategoryTaxMetadata(categoryName);
+    const taxMeta = getCategoryTaxMetadata(categoryName, item);
     rows.push({
       ...base,
       Category: categoryName,
@@ -4941,6 +6306,8 @@ function buildExportRows(indexes = getVisibleIndexes()){
       "Tax Treatment": taxMeta.tax_treatment,
       "Tax Group": taxMeta.tax_group,
       "Deduction Treatment": taxMeta.deduction_treatment,
+      "Inventory Cost Bucket": taxMeta.inventory_cost_bucket || "",
+      "COGS Rollforward Input": taxMeta.cogs_rollforward_line || "",
       "Schedule C Reference": taxMeta.schedule_c_reference,
       "Tax Note": taxMeta.tax_note,
     });
@@ -4973,9 +6340,11 @@ function buildReviewRows(rows){
       const scheduleRef = String(row["Schedule C Reference"] || "");
       return category === "Needs Review"
         || taxTreatment === "review"
-        || /review/i.test(scheduleRef);
+        || /review/i.test(scheduleRef)
+        || String(row["Workflow Readiness"] || "") !== "export_ready";
     })
     .map((row) => ({
+      "Transaction ID": row["Transaction ID"],
       Date: row.Date,
       Vendor: row.Vendor,
       Description: row.Description,
@@ -4985,6 +6354,13 @@ function buildReviewRows(rows){
       Amount: row.Amount,
       "Transaction Amount": row["Transaction Amount"],
       "Split Transaction": row["Split Transaction"],
+      "Receipt Attached": row["Receipt Attached"],
+      "Receipt File Reference": row["Receipt File Reference"],
+      "Receipt Verified": row["Receipt Verified"],
+      "Receipt Verified At": row["Receipt Verified At"],
+      "Receipt Verified By": row["Receipt Verified By"],
+      "Workflow Readiness": row["Workflow Readiness"],
+      "Readiness Issues": row["Readiness Issues"],
       "Review Status": row["Review Status"],
       "Deduction Status": row["Deduction Status"],
       "Review Note": row["Review Note"],
@@ -4996,13 +6372,68 @@ function buildReviewRows(rows){
     }));
 }
 
+function buildAccountingExcludedReviewRows(indexes){
+  return (indexes || [])
+    .map((index) => data[index])
+    .filter((item) => item?.AccountingExcluded === true)
+    .map((item) => ({
+      "Transaction ID": item.id || "",
+      Date: toExcelDateValue(item.Date),
+      Vendor: item.Vendor || "",
+      Description: item.Title || "",
+      Category: normalizeCategoryName(item.Category || "Uncategorized"),
+      "Original Category": "",
+      "Category Status": "Review-visible; accounting-excluded",
+      Amount: normalizeMoney(item.Amount),
+      "Transaction Amount": normalizeMoney(item.Amount),
+      "Split Transaction": Array.isArray(item.Splits) && item.Splits.length ? "Yes" : "No",
+      "Receipt Attached": item.receipt_url ? "Yes" : "No",
+      "Receipt File Reference": item.receipt_url || "",
+      "Receipt Verified": item.receipt_verified ? "Yes" : "No",
+      "Receipt Verified At": item.receipt_verified_at ? toExcelDateValue(item.receipt_verified_at) : "",
+      "Receipt Verified By": item.receipt_verified_by || "",
+      "Workflow Readiness": "needs_review",
+      "Readiness Issues": "Amazon item is available for item-level categorization but excluded from accounting until its bank charge is reconciled.",
+      "Review Status": item.ReviewStatus || "",
+      "Deduction Status": item.DeductionStatus || "",
+      "Review Note": item.ReviewNote || "",
+      "Schedule C Reference": "Excluded pending source reconciliation",
+      "Tax Treatment": "review",
+      "Tax Note": "Not included in Detail, category totals, tax buckets, inventory inputs, or COGS until reconciliation is complete.",
+      "Source Merchant": "Amazon Business",
+      "Source Product Number": item.AmazonBusinessLineItemKey || "",
+    }));
+}
+
+function buildUnlinkedSourceReceiptRows(){
+  return unlinkedSourceReceiptEvidence.map((row) => ({
+    "Source Transaction ID": row.id || "",
+    "Amazon Business Order ID": row.orderId || "",
+    Date: toExcelDateValue(row.date),
+    Merchant: row.merchant || "",
+    Amount: normalizeMoney(row.amount),
+    "Receipt File Reference": row.receipt_url || "",
+    "Verified On Bank Record": row.receipt_verified ? "Yes" : "No",
+    "Verified At": row.receipt_verified_at ? toExcelDateValue(row.receipt_verified_at) : "",
+    Status: "Preserved on hidden aggregate bank charge; not linked to or inherited by Amazon item records.",
+  }));
+}
+
 function formatWorksheetNumbers(ws, amountColumnIndexes = []){
   const range = XLSX.utils.decode_range(ws["!ref"] || "A1:A1");
+  const dateColumnIndexes = getWorksheetColumnIndexes(ws, ["Date", "Receipt Verified At"]);
 
   for(let r = 1; r <= range.e.r; r++){
-    const dateCellAddress = XLSX.utils.encode_cell({ r, c: 0 });
-    const dateCell = ws[dateCellAddress];
-    if(dateCell && dateCell.t === "d") dateCell.z = "yyyy-mm-dd";
+    dateColumnIndexes.forEach((columnIndex) => {
+      const dateCellAddress = XLSX.utils.encode_cell({ r, c: columnIndex });
+      const dateCell = ws[dateCellAddress];
+      if(dateCell && dateCell.t === "d"){
+        const headerAddress = XLSX.utils.encode_cell({ r: 0, c: columnIndex });
+        dateCell.z = String(ws[headerAddress]?.v || "") === "Date"
+          ? "yyyy-mm-dd"
+          : "yyyy-mm-dd hh:mm";
+      }
+    });
 
     amountColumnIndexes.forEach((columnIndex) => {
       const amountCellAddress = XLSX.utils.encode_cell({ r, c: columnIndex });
@@ -5034,36 +6465,33 @@ function getWorksheetColumnIndexes(ws, headers){
 function exportCurrentCategoryBreakdown(){
   if(!currentCategoryBreakdownRows.length) return;
 
-  const rows = currentCategoryBreakdownRows.map((row) => ({
-    "Date": toExcelDateValue(row.Date),
-    "Line Item Title": row.LineItemTitle || "",
-    "Vendor / Description": row.VendorDescription || "",
-    "Category": row.Category || "",
-    "Amount": Number(row.Amount) || 0
-  }));
+  const rows = currentCategoryBreakdownRows.map(({ index: _index, ...row }) => row);
 
-  const ws = XLSX.utils.json_to_sheet(rows);
+  const ws = XLSX.utils.json_to_sheet(rows, { UTC: true });
   const range = XLSX.utils.decode_range(ws["!ref"] || "A1:A1");
+  const dateColumnIndexes = getWorksheetColumnIndexes(ws, ["Date", "Receipt Verified At"]);
 
   for(let r = 1; r <= range.e.r; r++){
-    const dateCellAddress = XLSX.utils.encode_cell({ r, c: 0 });
-    const dateCell = ws[dateCellAddress];
-    if(dateCell && dateCell.t === "d"){
-      dateCell.z = "yyyy-mm-dd";
-    }
-
-    const amountCellAddress = XLSX.utils.encode_cell({ r, c: 4 });
-    const amountCell = ws[amountCellAddress];
-    if(amountCell){
-      amountCell.t = "n";
-      amountCell.z = "0.00";
-    }
+    dateColumnIndexes.forEach((columnIndex) => {
+      const dateCellAddress = XLSX.utils.encode_cell({ r, c: columnIndex });
+      const dateCell = ws[dateCellAddress];
+      if(dateCell && dateCell.t === "d"){
+        const headerAddress = XLSX.utils.encode_cell({ r: 0, c: columnIndex });
+        dateCell.z = String(ws[headerAddress]?.v || "") === "Date"
+          ? "yyyy-mm-dd"
+          : "yyyy-mm-dd hh:mm";
+      }
+    });
   }
+  formatWorksheetNumbers(
+    ws,
+    getWorksheetColumnIndexes(ws, ["Transaction Amount", "Amount"])
+  );
 
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Transactions");
+  XLSX.utils.book_append_sheet(wb, ws, "Review Detail");
   const today = new Date().toISOString().slice(0, 10);
-  const filename = `${toExportFileSlug(currentCategoryBreakdownName)}-transactions-${today}.xlsx`;
+  const filename = `${toExportFileSlug(currentCategoryBreakdownName)}-review-detail-${today}.xlsx`;
   XLSX.writeFile(wb, filename, { cellDates: true });
 }
 
@@ -5153,23 +6581,38 @@ function animateModalCloseFromSwipe(sheet){
 }
 
 function openModal(zIndex = 9999){
+  invalidateModalAsyncTasks();
+  if(modalTitle.innerText !== "AI Categorization") cancelActiveAiRequest();
+  modalTriggerElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modalOverlay.style.display = "flex";
   modalOverlay.style.zIndex = zIndex;
   modalOverlay.classList.add("isOpen");
+  modalOverlay.setAttribute("aria-hidden", "false");
   document.body.style.overflow = "hidden";
   initModalSwipeClose();
+  window.setTimeout(() => {
+    const focusTarget = getFocusableElements(modalContent)[0]
+      || document.querySelector(".modalBox");
+    focusTarget?.focus?.();
+  }, 0);
 }
 
 function closeModal(){
+  invalidateModalAsyncTasks();
+  cancelActiveAiRequest();
   modalOverlay.classList.remove("isOpen");
   modalOverlay.style.display = "none";
+  modalOverlay.setAttribute("aria-hidden", "true");
   modalOverlay.style.zIndex = 9999; // reset to default
   modalContent.innerHTML = "";
   document.body.style.overflow = "";
-  closeNumericKeypad(true);
+  closeNumericKeypad(true, false);
   modalBackAction = null;
   const sheet = document.querySelector('.modalBox');
   if(sheet) resetModalSheetStyles(sheet);
+  const focusTarget = modalTriggerElement;
+  modalTriggerElement = null;
+  focusTarget?.focus?.();
 }
 
 function initModalSwipeClose(){
@@ -5258,7 +6701,48 @@ if(e.target===modalOverlay) dismissModalToContext();
 });
 
 document.addEventListener("keydown",function(e){
-if(e.key==="Escape") dismissModalToContext();
+  const categoryInfoOverlay = [...document.querySelectorAll(".categoryInfoOverlay")].at(-1);
+  if(categoryInfoOverlay){
+    if(e.key === "Escape"){
+      e.preventDefault();
+      e.stopPropagation();
+      window.closeCategoryInfo?.();
+      return;
+    }
+    trapKeyboardFocus(e, categoryInfoOverlay);
+    return;
+  }
+
+  const splitPickerOverlay = [...document.querySelectorAll(".splitCategoryPickerOverlay")].at(-1);
+  if(splitPickerOverlay){
+    if(e.key === "Escape"){
+      e.preventDefault();
+      e.stopPropagation();
+      splitPickerOverlay.querySelector(".splitCategoryPickerClose")?.click?.();
+      return;
+    }
+    trapKeyboardFocus(e, splitPickerOverlay);
+    return;
+  }
+
+  if(keypadOverlay?.classList.contains("open")){
+    if(e.key === "Escape"){
+      e.preventDefault();
+      e.stopPropagation();
+      cancelNumericKeypad();
+      return;
+    }
+    trapKeyboardFocus(e, keypadOverlay);
+    return;
+  }
+
+  if(e.key === "Escape" && modalOverlay.classList.contains("isOpen")){
+    e.preventDefault();
+    dismissModalToContext();
+    return;
+  }
+  if(!modalOverlay.classList.contains("isOpen")) return;
+  trapKeyboardFocus(e, modalOverlay);
 });
 
 /* Show Card */
@@ -5267,10 +6751,14 @@ function showCard(){
 
   if(!data.length){
     cardTitle.innerText = "No Transactions";
-    cardMeta.innerHTML = "";
-    splitSummary.innerHTML = "";
+    cardMeta.innerHTML = `<div class="emptyState">Connect a data source or create a transaction to begin.</div>`;
+    splitSummary.innerHTML = `<div class="small">No line items.</div>`;
     currentCategory.innerText = "";
+    document.getElementById("categoryButtons").innerHTML = "";
+    const resetButton = document.getElementById("resetSplitsBtn");
+    if(resetButton) resetButton.style.display = "none";
     document.getElementById("positionIndicator").innerText = "";
+    updateReviewDashboard();
     return;
   }
 
@@ -5278,10 +6766,14 @@ function showCard(){
 
   if(visible.length === 0){
     cardTitle.innerText = "No Transactions Found";
-    cardMeta.innerHTML = "";
-    splitSummary.innerHTML = "";
+    cardMeta.innerHTML = `<div class="emptyState">Nothing matches the current filters. Clear or change a filter to continue.</div>`;
+    splitSummary.innerHTML = `<div class="small">No line items.</div>`;
     currentCategory.innerText = "";
+    document.getElementById("categoryButtons").innerHTML = "";
+    const resetButton = document.getElementById("resetSplitsBtn");
+    if(resetButton) resetButton.style.display = "none";
     document.getElementById("positionIndicator").innerText = "";
+    updateReviewDashboard();
     return;
   }
 
@@ -5295,6 +6787,8 @@ function showCard(){
     `Transaction ${position} of ${visible.length}`;
 
   const item = data[currentIndex];
+  const readiness = getReadinessAssessment(item);
+  const taxYear = getTransactionBookYear(item);
 
   // Clean title
   cardTitle.innerText = item.Title || item.Vendor || "Untitled Transaction";
@@ -5304,17 +6798,54 @@ function showCard(){
     : item.Source
     ? `<br>Source: ${escapeHtml(item.Source)}`
     : "";
+  const sourceStatusLine = item.Pending
+    ? `<br><strong class="pendingSourceStatus">Source status: Pending settlement</strong>`
+    : "";
+  const accountingStatusLine = item.AccountingExcluded
+    ? `<div class="sourceAccountingHoldCallout"><strong>Item-level review only — not in accounting totals</strong><span>This Amazon item is available to categorize, but it remains outside readiness and tax export until the matching bank charge is reconciled.</span></div>`
+    : "";
   cardMeta.innerHTML =
-  `<div class="transactionMeta">${item.Date ? `Date: ${escapeHtml(item.Date)}<br>` : ""}Amount: $${normalizeMoney(item.Amount).toFixed(2)}${sourceLine}</div>`;
+  `<div class="transactionMeta">
+    <div class="transactionStatusRow">
+      <span class="readinessBadge ${escapeHtml(readiness.state)}">${escapeHtml(getReadinessLabel(readiness.state))}</span>
+      <span class="bookYearBadge">${taxYear ? `Book year ${taxYear}` : "Book year needs review"}</span>
+    </div>
+    ${item.Date ? `Date: ${escapeHtml(item.Date)}<br>` : ""}Amount: $${normalizeMoney(item.Amount).toFixed(2)}${sourceLine}${sourceStatusLine}
+    ${readiness.reasons?.length ? `<div class="readinessReasons">${readiness.reasons.map(escapeHtml).join(" • ")}</div>` : ""}
+    ${accountingStatusLine}
+  </div>`;
 
   splitSummary.innerHTML = buildSplitSummaryHTML(item);
 
   const categoryLabel = item.Splits && item.Splits.length
     ? "Split transaction"
     : normalizeCategoryName(item.Category || "Uncategorized");
+  const hasInvalidSplitAllocation = item.Splits?.length
+    && item.Splits.some((split) => !Domain?.isValidSplitAllocation?.(split));
+  const itemTreatments = hasInvalidSplitAllocation
+    ? ["review"]
+    : item.Splits?.length
+    ? [...new Set(item.Splits.map((split) => getCategoryTaxMetadata(split.Category, item).tax_treatment))]
+    : [getCategoryTaxMetadata(item.Category || "Needs Review", item).tax_treatment];
+  const treatmentSummary = itemTreatments.length > 1
+    ? "Mixed tax treatments"
+    : itemTreatments[0] === "inventory"
+      ? "Inventory / COGS input — not a current expense"
+      : itemTreatments[0] === "expense"
+        ? "Current expense candidate"
+        : "Tax treatment requires review";
+  const treatmentClass = itemTreatments.length > 1 ? "review" : (itemTreatments[0] || "review");
 
-  currentCategory.innerHTML = `<div class="currentCategoryRow"><span class="currentCategoryBadge">Current Category: ${escapeHtml(categoryLabel)}</span></div>`;
+  currentCategory.innerHTML = `
+    <div class="currentCategoryRow">
+      <span class="currentCategoryBadge">Current Category: ${escapeHtml(categoryLabel)}</span>
+      <span class="currentTaxTreatmentBadge ${escapeHtml(treatmentClass)}">${escapeHtml(treatmentSummary)}</span>
+    </div>
+  `;
+  const resetButton = document.getElementById("resetSplitsBtn");
+  if(resetButton) resetButton.style.display = item.Splits?.length ? "block" : "none";
   renderCategories();
+  updateReviewDashboard();
 }
 
 /* Totals */
@@ -5331,19 +6862,12 @@ function updateTotals(){
   visible.forEach(i => {
 
     const d = data[i];
+    if(d.AccountingExcluded === true) return;
 
     const addAmount = (cat, amount) => {
-      if(!cat || cat.trim() === ""){
-        return; // skip uncategorized entirely
-      }
-
-      cat = normalizeCategoryName(cat);
+      cat = getReportCategoryName(cat);
 
       const cents = Math.round(normalizeMoney(amount) * 100);
-
-      if(totalsObj[cat] == null && isDeprecatedCategoryName(cat)){
-        totalsObj[cat] = 0;
-      }
 
       if(totalsObj[cat] != null){
         totalsObj[cat] += cents;
@@ -5353,9 +6877,23 @@ function updateTotals(){
     // Handle splits
     if(d.Splits && d.Splits.length){
 
-      d.Splits.forEach(s => {
-        addAmount(s.Category, s.Amount);
-      });
+      const invalidSplitAllocation = d.Splits.some((split) =>
+        !Domain?.isValidSplitAllocation?.(split)
+      );
+      if(invalidSplitAllocation){
+        addAmount("Needs Review", d.Amount);
+      }else{
+        d.Splits.forEach(s => {
+          addAmount(s.Category, s.Amount);
+        });
+
+        const splitBalance = Domain?.calculateSplitBalance
+          ? Domain.calculateSplitBalance(d.Amount, d.Splits)
+          : null;
+        if(splitBalance?.balanceCents){
+          addAmount("Needs Review", Domain.centsToAmount(splitBalance.balanceCents));
+        }
+      }
 
     } else {
 
@@ -5368,12 +6906,22 @@ function updateTotals(){
   // Render totals UI
   totals.innerHTML = "";
 
-  Object.keys(totalsObj).forEach(k => {
+  const nonZeroCategories = Object.keys(totalsObj).filter((category) => totalsObj[category] !== 0);
+  if(!nonZeroCategories.length){
+    totals.innerHTML = `<div class="emptyState">No transaction amounts in the current filter scope.</div>`;
+    return;
+  }
+
+  nonZeroCategories.forEach(k => {
+    const treatment = getCategoryTaxMetadata(k).tax_treatment;
     totals.innerHTML += `
-      <div class="totalRow" onclick="showCategoryBreakdown(${htmlJsString(k)})">
-        <div>${escapeHtml(k)}</div>
-        <div>$${(totalsObj[k] / 100).toFixed(2)}</div>
-      </div>
+      <button type="button" class="totalRow" onclick="showCategoryBreakdown(${htmlJsString(k)})">
+        <span>
+          ${escapeHtml(k)}
+          <span class="totalsTreatmentLabel ${escapeHtml(treatment)}">${escapeHtml(getTaxCrosswalkStatus(k, getCategoryTaxMetadata(k)).label)}</span>
+        </span>
+        <span>$${(totalsObj[k] / 100).toFixed(2)}</span>
+      </button>
     `;
   });
 
@@ -5382,37 +6930,306 @@ function updateTotals(){
 /* Progress */
 
 function updateProgress(){
-const visible = getVisibleIndexes();
-const total = visible.length;
-const done = visible.filter(i => data[i].Category).length;
-const percent=total?Math.round((done/total)*100):0;
-progressBar.style.width=percent+"%";
-progressText.innerText=`${done} of ${total} categorized (${percent}%)`;
+  const visible = getVisibleIndexes();
+  const rows = visible.map((index) => data[index]);
+  const summary = Domain?.summarizeQueue
+    ? Domain.summarizeQueue(rows, {
+        requireReceipt: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+        requireReceiptVerification: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+      })
+    : null;
+  const total = rows.length;
+  const accountingExcluded = summary?.accountingExcludedCount || 0;
+  const accountingTotal = Math.max(0, total - accountingExcluded);
+  const ready = summary?.counts?.export_ready || 0;
+  const categorized = summary
+    ? total - (summary.counts.unprocessed || 0)
+    : rows.filter((item) => item.Category).length;
+  const review = Math.max(0, accountingTotal - ready);
+  const percent = accountingTotal ? Math.round((ready / accountingTotal) * 100) : 0;
+  progressBar.style.width = `${percent}%`;
+  progressBar.setAttribute("aria-valuenow", String(percent));
+  progressText.innerText = `${ready} of ${accountingTotal} accounting purchases export ready (${percent}%) • ${categorized} categorized • ${review} still needs work${accountingExcluded ? ` • ${accountingExcluded} awaiting reconciliation` : ""}`;
+  updateReviewDashboard();
+}
+
+function updateReviewDashboard(){
+  const container = document.getElementById("reviewQueueSummary");
+  if(!container || !Domain?.summarizeQueue) return;
+
+  const indexes = getVisibleIndexes({ ignoreTransactionType: true });
+  const rows = indexes.map((index) => data[index]);
+  const summary = Domain.summarizeQueue(rows, {
+    requireReceipt: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+    requireReceiptVerification: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+  });
+  const unverifiedReceipts = rows.filter((item) =>
+    !item.AccountingExcluded && item.receipt_url && !item.receipt_verified
+  ).length;
+  const inventoryAmount = Domain.centsToAmount(summary.treatmentTotalsCents.inventory_asset_until_sold || 0);
+  const buttons = [
+    ["uncategorized", "Uncategorized", summary.counts.unprocessed],
+    ["draft_split", "Draft splits", summary.counts.draft_split],
+    ["needs_review", "Needs review", summary.counts.needs_review],
+    ["unreconciled_source", "Unreconciled Amazon", summary.accountingExcludedCount],
+    ["without_receipt", "Missing receipts", summary.receiptMissingCount],
+    ["receipt_unverified", "Unverified receipts", unverifiedReceipts],
+    ["export_ready", "Export ready", summary.counts.export_ready],
+  ];
+
+  container.innerHTML = `
+    <div class="queueSummaryHeader">
+      <div>
+        <span class="sectionLabel">Current date/search scope</span>
+        <strong>${summary.totalCount} purchases</strong>
+      </div>
+      ${activeTransactionTypeFilter !== "all" ? `<button type="button" class="clearQueueFilter" onclick="setReviewQueueFilter('all')">Clear queue filter</button>` : ""}
+    </div>
+    <div class="queueSummaryGrid">
+      ${buttons.map(([filter, label, count]) => `
+        <button type="button" class="queueSummaryButton ${activeTransactionTypeFilter === filter ? "active" : ""}" aria-pressed="${activeTransactionTypeFilter === filter}" onclick="setReviewQueueFilter('${filter}')">
+          <strong>${count}</strong><span>${escapeHtml(label)}</span>
+        </button>
+      `).join("")}
+    </div>
+    <div class="inventoryCogsCallout">
+      <strong>${Utils.money(inventoryAmount)} inventory / COGS inputs</strong>
+      <span>Held out of current expenses. Final COGS still requires beginning inventory, ending inventory, and the applicable accounting method.</span>
+    </div>
+    ${summary.accountingExcludedCount ? `
+      <div class="sourceAccountingHoldCallout">
+        <strong>${summary.accountingExcludedCount} Amazon item${summary.accountingExcludedCount === 1 ? "" : "s"} visible for categorization, excluded from accounting</strong>
+        <span>${Utils.money(Domain.centsToAmount(summary.accountingExcludedCents))} remains outside totals and tax export until Amazon/Plaid reconciliation is complete.</span>
+      </div>
+    ` : ""}
+  `;
+}
+
+function setReviewQueueFilter(filter){
+  activeTransactionTypeFilter = filter || "all";
+  const select = document.getElementById("transactionFilter");
+  if(select && [...select.options].some((option) => option.value === activeTransactionTypeFilter)){
+    select.value = activeTransactionTypeFilter;
+  } else if(select) {
+    select.value = "all";
+  }
+  currentIndex = getVisibleIndexes()[0] ?? 0;
+  updateTotals();
+  updateProgress();
+  showCard();
+  updateDateFilterSummary();
 }
 
 /* Export */
 
+function buildInventoryInputRows(rows){
+  const grouped = new Map();
+  rows
+    .filter((row) => row["Tax Treatment"] === "inventory")
+    .forEach((row) => {
+      const year = row["Book Year (from transaction date)"] || "Review year";
+      const bucket = row["Inventory Cost Bucket"] || "unassigned_inventory_cost";
+      const key = `${year}::${bucket}::${row.Category}`;
+      if(!grouped.has(key)){
+        grouped.set(key, {
+          "Book Year (from transaction date)": year,
+          "Inventory Cost Bucket": bucket,
+          Category: row.Category,
+          "COGS Rollforward Input": row["COGS Rollforward Input"],
+          Amount: 0,
+          "Current Expense": "No",
+          Status: "Inventory / COGS input — final COGS not yet calculated",
+        });
+      }
+      grouped.get(key).Amount += normalizeMoney(row.Amount);
+    });
+
+  return [...grouped.values()]
+    .map((row) => ({ ...row, Amount: Number(row.Amount.toFixed(2)) }))
+    .sort((left, right) =>
+      String(left["Book Year (from transaction date)"]).localeCompare(String(right["Book Year (from transaction date)"]))
+      || String(left["Inventory Cost Bucket"]).localeCompare(String(right["Inventory Cost Bucket"]))
+    );
+}
+
+function buildCogsRollforwardWorksheet(rows){
+  const inventoryRows = rows.filter((row) => row["Tax Treatment"] === "inventory");
+  const years = [...new Set(inventoryRows.map((row) => row["Book Year (from transaction date)"] || "Review year"))]
+    .sort((left, right) => String(left).localeCompare(String(right)));
+  const aoa = [
+    ["COGS ROLLFORWARD TEMPLATE — not filing-ready until required entries are completed"],
+    ["App-categorized inventory purchases are inputs only. Confirm accounting method, beginning inventory, ending inventory, labor, other allocable costs, and tax-year treatment with the tax preparer."],
+    [],
+    ["Book Year", "Schedule C Part III", "Description", "Amount", "Status"],
+  ];
+  const formulaRows = [];
+
+  if(!years.length){
+    aoa.push(["", "", "No inventory / COGS inputs in this export scope.", "", ""]);
+  }
+
+  years.forEach((year) => {
+    const yearRows = inventoryRows.filter((row) => (row["Book Year (from transaction date)"] || "Review year") === year);
+    const totalForBucket = (bucket) => yearRows
+      .filter((row) => row["Inventory Cost Bucket"] === bucket)
+      .reduce((sum, row) => sum + normalizeMoney(row.Amount), 0);
+    const resale = totalForBucket("resale_merchandise");
+    const rawMaterials = totalForBucket("raw_materials");
+    const otherInventoryCosts = totalForBucket("product_packaging") + totalForBucket("freight_in");
+    const appPurchases = resale + rawMaterials;
+
+    aoa.push([]);
+    const line35Row = aoa.length + 1;
+    aoa.push([year, "Line 35", "Beginning inventory", "", "Required user entry"]);
+    aoa.push([year, "Line 36", "Purchases less personal-use withdrawals — app raw-material and resale inputs", Number(appPurchases.toFixed(2)), "App input; confirm completeness and personal-use withdrawals"]);
+    aoa.push([year, "Line 37", "Cost of labor", "", "Enter if applicable"]);
+    aoa.push([year, "Line 38", "Other manufacturing materials and supplies", "", "Enter reviewed production supplies if applicable; app raw-material purchases are on line 36"]);
+    const line39Row = aoa.length + 1;
+    aoa.push([year, "Line 39", "Other costs — app product-packaging and freight-in inputs", Number(otherInventoryCosts.toFixed(2)), "App input; add any other allocable costs"]);
+    const line40Row = aoa.length + 1;
+    aoa.push([year, "Line 40", "Add lines 35 through 39", "", "Calculated after beginning inventory is entered"]);
+    const line41Row = aoa.length + 1;
+    aoa.push([year, "Line 41", "Ending inventory", "", "Required user entry"]);
+    const line42Row = aoa.length + 1;
+    aoa.push([year, "Line 42", "Cost of goods sold", "", "Calculated only after beginning and ending inventory are entered"]);
+    formulaRows.push({ line35Row, line39Row, line40Row, line41Row, line42Row });
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  formulaRows.forEach(({ line35Row, line39Row, line40Row, line41Row, line42Row }) => {
+    ws[`D${line40Row}`] = { t: "n", f: `IF(D${line35Row}="","",SUM(D${line35Row}:D${line39Row}))`, z: "0.00" };
+    ws[`D${line42Row}`] = { t: "n", f: `IF(OR(D${line40Row}="",D${line41Row}=""),"",D${line40Row}-D${line41Row})`, z: "0.00" };
+  });
+  ws["!cols"] = [{ wch: 13 }, { wch: 22 }, { wch: 64 }, { wch: 16 }, { wch: 42 }];
+  return ws;
+}
+
 function exportExcel(){
-const exportRows = buildExportRows();
-const detailWs = XLSX.utils.json_to_sheet(exportRows);
+  if(!Domain?.summarizeQueue){
+    showToast("Readiness rules are unavailable. Reload before exporting.");
+    return;
+  }
+  const indexes = getVisibleIndexes();
+  if(!indexes.length){
+    showToast("There are no transactions in the current export scope.");
+    return;
+  }
+
+  const rows = indexes.map((index) => data[index]);
+  const summary = Domain.summarizeQueue(rows, {
+    requireReceipt: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+    requireReceiptVerification: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
+  });
+  const ready = summary.counts.export_ready || 0;
+  const notReady = summary.totalCount - ready;
+  const inventoryAmount = Domain.centsToAmount(summary.treatmentTotalsCents.inventory_asset_until_sold || 0);
+
+  modalTitle.innerText = "Export Preflight";
+  modalContent.innerHTML = `
+    <div class="exportPreflight">
+      <p><strong>${summary.totalCount}</strong> purchases are in the current filter scope.</p>
+      <div class="exportPreflightGrid">
+        <div><strong>${ready}</strong><span>Export ready</span></div>
+        <div><strong>${notReady}</strong><span>Still needs work</span></div>
+        <div><strong>${Utils.money(inventoryAmount)}</strong><span>Inventory / COGS inputs</span></div>
+      </div>
+      <div class="inventoryCogsCallout">
+        <strong>Inventory is not exported as a current expense.</strong>
+        <span>The workbook includes inventory-input detail and a Schedule C Part III rollforward template. Final COGS stays provisional until beginning and ending inventory and other required costs are completed.</span>
+      </div>
+      ${summary.accountingExcludedCount ? `
+        <div class="sourceAccountingHoldCallout">
+          <strong>${summary.accountingExcludedCount} unreconciled Amazon item${summary.accountingExcludedCount === 1 ? "" : "s"} will not enter accounting sheets</strong>
+          <span>They remain available on Review Items so item-level categorization work is visible without double-counting the bank charge.</span>
+        </div>
+      ` : ""}
+      ${notReady ? `<p class="preflightWarning">The full-scope workbook will include unresolved purchases on the Review Items sheet. Use “ready only” if you want a clean operational handoff.</p>` : ""}
+      <div class="exportPreflightActions">
+        <button type="button" class="aiPrimaryBtn touchButton" onclick="confirmExportExcel('ready')" ${ready ? "" : "disabled"}>Export ${ready} ready purchase${ready === 1 ? "" : "s"}</button>
+        <button type="button" class="aiSecondaryBtn touchButton" onclick="confirmExportExcel('scope')">Export full scope with review items</button>
+        <button type="button" class="aiMutedBtn touchButton" onclick="closeModal()">Cancel</button>
+      </div>
+    </div>
+  `;
+  openModal();
+}
+
+function confirmExportExcel(mode = "scope"){
+  const indexes = getVisibleIndexes().filter((index) =>
+    mode !== "ready" || getReadinessAssessment(data[index]).state === "export_ready"
+  );
+  const accountingIndexes = indexes.filter((index) => data[index]?.AccountingExcluded !== true);
+  const accountingExcludedReviewRows = mode === "scope"
+    ? buildAccountingExcludedReviewRows(indexes)
+    : [];
+  const exportRows = buildExportRows(accountingIndexes);
+  if(!exportRows.length && !accountingExcludedReviewRows.length){
+    showToast(mode === "ready"
+      ? "No export-ready purchases are in this scope."
+      : "No accounting or review rows are in this scope.");
+    return;
+  }
+const detailWs = XLSX.utils.json_to_sheet(exportRows.length
+  ? exportRows
+  : [{ Note: "No accounting-included purchases in this scope." }], { UTC: true });
 formatWorksheetNumbers(detailWs, getWorksheetColumnIndexes(detailWs, ["Transaction Amount", "Amount"]));
 
-const summaryByCategoryWs = XLSX.utils.json_to_sheet(buildSummaryRows(exportRows, "Category"));
+const categorySummaryRows = buildSummaryRows(exportRows, "Category");
+const summaryByCategoryWs = XLSX.utils.json_to_sheet(categorySummaryRows.length
+  ? categorySummaryRows
+  : [{ Note: "No accounting-included category totals in this scope." }], { UTC: true });
 formatWorksheetNumbers(summaryByCategoryWs, getWorksheetColumnIndexes(summaryByCategoryWs, ["Amount"]));
 
-const summaryByTaxWs = XLSX.utils.json_to_sheet(buildSummaryRows(exportRows, "Schedule C Reference"));
+const taxSummaryRows = buildSummaryRows(exportRows, "Schedule C Reference");
+const summaryByTaxWs = XLSX.utils.json_to_sheet(taxSummaryRows.length
+  ? taxSummaryRows
+  : [{ Note: "No accounting-included tax totals in this scope." }], { UTC: true });
 formatWorksheetNumbers(summaryByTaxWs, getWorksheetColumnIndexes(summaryByTaxWs, ["Amount"]));
 
-const reviewRows = buildReviewRows(exportRows);
-const reviewWs = XLSX.utils.json_to_sheet(reviewRows.length ? reviewRows : [{ Note: "No review items." }]);
+const reviewRows = [
+  ...buildReviewRows(exportRows),
+  ...accountingExcludedReviewRows,
+];
+const reviewWs = XLSX.utils.json_to_sheet(reviewRows.length ? reviewRows : [{ Note: "No review items." }], { UTC: true });
 if(reviewRows.length) formatWorksheetNumbers(reviewWs, getWorksheetColumnIndexes(reviewWs, ["Amount", "Transaction Amount"]));
 
+const inventoryInputRows = buildInventoryInputRows(exportRows);
+const inventoryInputsWs = XLSX.utils.json_to_sheet(inventoryInputRows.length
+  ? inventoryInputRows
+  : [{ Note: "No inventory / COGS inputs in this export scope." }], { UTC: true });
+if(inventoryInputRows.length) formatWorksheetNumbers(inventoryInputsWs, getWorksheetColumnIndexes(inventoryInputsWs, ["Amount"]));
+
+const cogsRollforwardWs = buildCogsRollforwardWorksheet(exportRows);
+const unlinkedReceiptRows = mode === "scope"
+  ? buildUnlinkedSourceReceiptRows()
+  : [];
+const unlinkedReceiptsWs = unlinkedReceiptRows.length
+  ? XLSX.utils.json_to_sheet(unlinkedReceiptRows, { UTC: true })
+  : null;
+if(unlinkedReceiptsWs){
+  formatWorksheetNumbers(
+    unlinkedReceiptsWs,
+    getWorksheetColumnIndexes(unlinkedReceiptsWs, ["Amount"]),
+  );
+}
+
 const wb = XLSX.utils.book_new();
+wb.Workbook = {
+  ...(wb.Workbook || {}),
+  CalcPr: { fullCalcOnLoad: true, forceFullCalc: true },
+};
 XLSX.utils.book_append_sheet(wb, detailWs, "Detail");
 XLSX.utils.book_append_sheet(wb, summaryByCategoryWs, "By Category");
 XLSX.utils.book_append_sheet(wb, summaryByTaxWs, "By Tax Bucket");
+XLSX.utils.book_append_sheet(wb, inventoryInputsWs, "Inventory Inputs");
+XLSX.utils.book_append_sheet(wb, cogsRollforwardWs, "COGS Rollforward");
 XLSX.utils.book_append_sheet(wb, reviewWs, "Review Items");
-XLSX.writeFile(wb, `schedule-c-categorizer-export-${new Date().toISOString().slice(0, 10)}.xlsx`, { cellDates: true });
+if(unlinkedReceiptsWs){
+  XLSX.utils.book_append_sheet(wb, unlinkedReceiptsWs, "Unlinked Receipts");
+}
+closeModal();
+XLSX.writeFile(wb, `tax-categorizer-${mode}-${new Date().toISOString().slice(0, 10)}.xlsx`, { cellDates: true });
+announceStatus(`Exported ${accountingIndexes.length} accounting purchase${accountingIndexes.length === 1 ? "" : "s"}${accountingExcludedReviewRows.length ? ` plus ${accountingExcludedReviewRows.length} accounting-excluded review item${accountingExcludedReviewRows.length === 1 ? "" : "s"}` : ""}.`);
 }
 
 function buildQaReviewRows(){
@@ -5420,39 +7237,12 @@ function buildQaReviewRows(){
 
   getVisibleIndexes().forEach((index) => {
     const item = data[index];
-    const categoryName = normalizeCategoryName(item.Category || "Needs Review");
-    const taxMeta = getCategoryTaxMetadata(categoryName);
-    const issues = [];
+    const assessment = getReadinessAssessment(item);
+    const issues = [...(assessment.reasons || [])];
 
-    if((!item.Splits || !item.Splits.length) && !item.Category){
-      issues.push("Uncategorized transaction");
+    if(assessment.state === "draft_split" && assessment.balance && !assessment.balance.isBalanced){
+      issues.push(`Draft split balance: ${Utils.money(Domain.centsToAmount(assessment.balance.balanceCents))}`);
     }
-
-    if((!item.Splits || !item.Splits.length) && isDeprecatedCategoryName(item.Category)){
-      issues.push("Deprecated category: supplier freight needs review");
-    }
-
-    if(item.ReviewStatus && item.ReviewStatus !== "Deductible"){
-      issues.push(item.ReviewStatus);
-    }
-
-    if((!item.Splits || !item.Splits.length) && taxMeta.tax_treatment === "review"){
-      issues.push("Review-tax category");
-    }
-
-    (item.Splits || []).forEach((split) => {
-      const rawSplitCategory = String(split.Category || "").trim();
-      const splitCategory = normalizeCategoryName(split.Category || "Needs Review");
-      const splitTaxMeta = getCategoryTaxMetadata(splitCategory);
-      const splitReviewStatus = String(split.ReviewStatus || "").trim();
-      if(isDeprecatedCategoryName(rawSplitCategory)){
-        issues.push(`Split: deprecated supplier freight category (${splitCategory})`);
-      } else if(splitReviewStatus && splitReviewStatus !== "Deductible"){
-        issues.push(`Split: ${splitReviewStatus} (${splitCategory})`);
-      } else if(splitTaxMeta.tax_treatment === "review"){
-        issues.push(`Split: review-tax category (${splitCategory})`);
-      }
-    });
 
     const uniqueIssues = [...new Set(issues)];
     if(!uniqueIssues.length) return;
@@ -5490,12 +7280,12 @@ function openQaReviewModal(){
       Reviewing <strong>${rows.length}</strong> transaction${rows.length === 1 ? "" : "s"} within the current filter scope.
     </div>
     ${rows.map((row) => `
-    <div class="modalItem" onclick="jumpToItem(${row.index})">
+    <button type="button" class="modalItem" onclick="jumpToItem(${row.index})">
       <strong>${escapeHtml(row.issue)}</strong><br>
       ${row.date ? `<span class="small">${escapeHtml(row.date)}</span><br>` : ""}
       ${escapeHtml(row.vendor)}<br>
       <span class="small">${Utils.money(row.amount)}</span>
-    </div>
+    </button>
   `).join("")}
   `;
   openModal();
@@ -5556,6 +7346,21 @@ async function connectBank() {
       const repairErrorLabel = exchangeData.webhook_error
         ? ` Webhook repair error: ${exchangeData.webhook_error}.`
         : "";
+      const syncErrors = Array.isArray(exchangeData.sync_errors)
+        ? exchangeData.sync_errors
+        : [];
+      const initialSyncIncomplete = exchangeData.success === false
+        || exchangeData.partial_failure === true
+        || exchangeData.complete === false
+        || syncErrors.length > 0;
+
+      if(initialSyncIncomplete){
+        console.error("Bank connected with an incomplete initial sync:", syncErrors);
+        alert(`Bank connected, but the initial transaction sync is incomplete.${importLabel}${removedLabel}${repairedLabel}${repairErrorLabel} Use Sync Plaid to retry before exporting.`);
+        showToast("Bank connected; initial sync needs another attempt before export.");
+        announceStatus(`Bank connected. Initial transaction sync incomplete${syncErrors.length ? ` for ${syncErrors.length} account${syncErrors.length === 1 ? "" : "s"}` : ""}.`);
+        return;
+      }
 
       alert(`Bank connected and transactions synced.${importLabel}${removedLabel}${repairedLabel}${repairErrorLabel}`);
     },
@@ -5580,7 +7385,13 @@ function getAIContextMemoryKey(item = data[currentIndex]){
 }
 
 async function askAI(){
+  cancelActiveAiRequest();
   const item = data[currentIndex];
+  if(!item){
+    showToast("Select or create a transaction before asking AI.");
+    return;
+  }
+  const bookYear = getTransactionBookYear(item);
   const contextKey = getAIContextMemoryKey(item);
   const resolvedProduct = aiContext?.type === "detected-receipt-item"
     ? (SplitState.detectedResolvedProducts?.[aiContext.itemNumber] || null)
@@ -5604,7 +7415,7 @@ async function askAI(){
     <div class="aiRequestPanel">
       ${contextPrompt}
 
-      <div class="aiTaxYearPill">Tax year ${DEFAULT_TAX_YEAR}</div>
+      <div class="aiTaxYearPill">${bookYear ? `Book year suggestion ${bookYear} — filing year not determined` : "Book year needs review — filing year not determined"}</div>
 
       <div class="aiQuestionLabel">
         <strong>What was this purchase for?</strong>
@@ -5625,6 +7436,7 @@ async function askAI(){
 async function submitAIRequest(options = {}){
 
   const item = data[currentIndex];
+  const bookYear = getTransactionBookYear(item);
   const contextKey = getAIContextMemoryKey(item);
   const inputEl = document.getElementById("aiUserInput");
   const userInput = String(options.userInput ?? inputEl?.value ?? "").trim();
@@ -5633,6 +7445,11 @@ async function submitAIRequest(options = {}){
     alert("Please enter a quick description.");
     return;
   }
+  cancelActiveAiRequest();
+  const requestId = ++aiRequestSequence;
+  const requestController = new AbortController();
+  activeAiRequestId = requestId;
+  activeAiAbortController = requestController;
   aiLastContextKey = contextKey;
   aiLastUserInput = userInput;
 
@@ -5649,9 +7466,10 @@ async function submitAIRequest(options = {}){
       {
         method: "POST",
         headers: await getAuthHeaders(),
+        signal: requestController.signal,
  body: JSON.stringify({
   userInput: userInput,
-  taxYear: DEFAULT_TAX_YEAR,
+  taxYear: bookYear,
   categories: categories.map(c => {
     const taxMeta = getCategoryTaxMetadata(c.name);
     return {
@@ -5666,6 +7484,7 @@ async function submitAIRequest(options = {}){
     };
   }),
   transactionContext: {
+    date: item?.Date || "",
     title: item?.Title || "",
     vendor: item?.Vendor || "",
     amount: Number(item?.Amount || 0),
@@ -5685,6 +7504,7 @@ async function submitAIRequest(options = {}){
     );
 
     const result = await response.json();
+    if(!isCurrentAiRequest(requestId)) return;
 
     if(!response.ok){
       throw new Error(result.error || "AI request failed");
@@ -5697,14 +7517,16 @@ async function submitAIRequest(options = {}){
       confidence: ["High", "Medium", "Low"].includes(String(result?.confidence || "").trim())
         ? String(result.confidence).trim()
         : "Low",
-      deduction_status: ["Deductible", "Review Required", "Potentially Non-Deductible"].includes(String(result?.deduction_status || "").trim())
+      deduction_status: ["Deductible", "Inventory / COGS Input", "Review Required", "Potentially Non-Deductible"].includes(String(result?.deduction_status || "").trim())
         ? String(result.deduction_status).trim()
         : "Review Required",
       tax_consideration: String(result?.tax_consideration || "").trim(),
       follow_up_question: String(result?.follow_up_question || "").trim(),
       tax_research_used: Boolean(result?.tax_research_used),
       tax_research_sources: normalizeAiTaxResearchSources(result?.tax_research_sources),
-      tax_year: Number(result?.tax_year || DEFAULT_TAX_YEAR) || DEFAULT_TAX_YEAR,
+      tax_year: Number(result?.book_year_suggestion || result?.tax_year || bookYear) || null,
+      book_year_basis: String(result?.book_year_basis || (bookYear ? "transaction-date" : "review-required")),
+      filing_year_determined: result?.filing_year_determined === true,
       user_input: userInput,
     };
 
@@ -5723,6 +7545,7 @@ async function submitAIRequest(options = {}){
     }
 
   } catch(err){
+    if(err?.name === "AbortError" || !isCurrentAiRequest(requestId)) return;
     console.error(err);
     const message = String(err?.message || "AI request failed").trim();
 
@@ -5732,13 +7555,18 @@ async function submitAIRequest(options = {}){
         <div class="small" style="margin-top:8px;color:#991b1b;">${escapeHtml(message)}</div>
       </div>
     `;
+  } finally {
+    if(activeAiRequestId === requestId){
+      activeAiRequestId = 0;
+      activeAiAbortController = null;
+    }
   }
 }
 
 function renderAISuggestionResult(result){
   modalContent.innerHTML = `
     <div class="aiResultPanel">
-      <div class="aiTaxYearPill">Tax year ${escapeHtml(result.tax_year || DEFAULT_TAX_YEAR)}</div>
+      <div class="aiTaxYearPill">${result.tax_year ? `Book year suggestion ${escapeHtml(result.tax_year)}` : "Book year needs review"} — filing year not determined</div>
 
       <div class="aiSuggestedCategory">
         <span class="small">Suggested category</span>
@@ -5780,7 +7608,7 @@ function renderAISuggestionResult(result){
       ` : ""}
 
       <div class="aiActionGrid">
-        <button class="aiPrimaryBtn touchButton" onclick="applyAISuggestion(${htmlJsString(result.category)})">
+        <button id="aiAcceptSuggestionBtn" class="aiPrimaryBtn touchButton" onclick="applyAISuggestion(${htmlJsString(result.category)})">
           Accept ${escapeHtml(result.category)}
         </button>
         <button class="aiMutedBtn touchButton" onclick="askAI()">
@@ -5794,7 +7622,7 @@ function renderAISuggestionResult(result){
 function renderAIFollowUpQuestion(result){
   modalContent.innerHTML = `
     <div class="aiResultPanel">
-      <div class="aiTaxYearPill">Tax year ${escapeHtml(result.tax_year || DEFAULT_TAX_YEAR)}</div>
+      <div class="aiTaxYearPill">${result.tax_year ? `Book year suggestion ${escapeHtml(result.tax_year)}` : "Book year needs review"} — filing year not determined</div>
 
       <div class="aiFollowUpPanel">
         <strong>One more detail needed</strong>
@@ -5831,7 +7659,9 @@ function normalizeAiTaxResearchSources(input){
         return null;
       }
 
-      if(!parsed.hostname.endsWith("irs.gov")) return null;
+      const hostname = parsed.hostname.toLowerCase();
+      if(parsed.protocol !== "https:") return null;
+      if(hostname !== "irs.gov" && !hostname.endsWith(".irs.gov")) return null;
       if(seen.has(parsed.href)) return null;
       seen.add(parsed.href);
 
@@ -5929,14 +7759,31 @@ async function applyAISuggestion(category){
   // NORMAL FLOW
   const item = data[currentIndex];
   if(!item) return;
+  if(categorySaveInFlight){
+    showToast("Wait for the current category change to finish saving.");
+    return;
+  }
 
+  const categoryMutationId = String(item.id || "");
+  categorySaveInFlight = true;
+  categorySaveTransactionId = categoryMutationId;
+  item.CategorySavePending = true;
+  const acceptButton = document.getElementById("aiAcceptSuggestionBtn");
+  if(acceptButton){
+    acceptButton.disabled = true;
+    acceptButton.setAttribute("aria-busy", "true");
+    acceptButton.innerText = "Saving suggestion…";
+  }
+
+  try {
   const previousState = {
     Category: item.Category,
-    Splits: Array.isArray(item.Splits) ? [...item.Splits] : [],
+    Splits: Array.isArray(item.Splits) ? clonePlainValue(item.Splits) : [],
     ReviewStatus: item.ReviewStatus,
     DeductionStatus: item.DeductionStatus,
     ReviewNote: item.ReviewNote,
   };
+  const savedIndex = currentIndex;
 
   item.Category = categoryName;
   item.Splits = [];
@@ -5969,9 +7816,64 @@ async function applyAISuggestion(category){
     }
   }
 
+  rememberRecentCategory(categoryName);
+  const appliedState = {
+    Category: item.Category,
+    Splits: clonePlainValue(item.Splits || []),
+    ReviewStatus: item.ReviewStatus,
+    DeductionStatus: item.DeductionStatus,
+    ReviewNote: item.ReviewNote,
+  };
   aiSuggestionResult = null;
   closeModal();
   goNext();
+  showToast(`AI category saved as ${categoryName}.`, {
+    actionLabel: "Undo",
+    onAction: async () => {
+      Object.assign(item, {
+        ...previousState,
+        Splits: clonePlainValue(previousState.Splits),
+      });
+      updateTotals();
+      updateProgress();
+
+      if(item.id){
+        const { error } = await Api.updateTransaction(item.id, {
+          category: previousState.Category || "",
+          splits: previousState.Splits || [],
+          review_status: previousState.ReviewStatus || "",
+          deduction_status: previousState.DeductionStatus || "",
+          review_note: previousState.ReviewNote || "",
+        });
+        if(error){
+          Object.assign(item, {
+            ...appliedState,
+            Splits: clonePlainValue(appliedState.Splits),
+          });
+          updateTotals();
+          updateProgress();
+          showToast("Undo could not be saved.");
+          return;
+        }
+      }
+
+      currentIndex = savedIndex;
+      showCard();
+      showToast("AI category change undone.");
+    },
+  });
+  } finally {
+    categorySaveInFlight = false;
+    if(categorySaveTransactionId === categoryMutationId) categorySaveTransactionId = "";
+    item.CategorySavePending = false;
+    if(acceptButton?.isConnected){
+      acceptButton.disabled = false;
+      acceptButton.removeAttribute("aria-busy");
+      acceptButton.innerText = `Accept ${categoryName}`;
+    }
+    updateProgress();
+    if(data[currentIndex] === item) showCard();
+  }
 }
 
 function stripHtml(value){
@@ -5990,8 +7892,6 @@ function escapeHtml(value){
 }
 
 async function selectCategory(category){
-
-  // NORMAL FLOW (unchanged)
-  categorize(category);
-  closeModal();
+  const saved = await categorize(category);
+  if(saved) closeModal();
 }

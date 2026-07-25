@@ -1,5 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { enforceAiUsageLimit } from "../_shared/ai-usage.ts";
+import { HttpError, parseJsonBody } from "../_shared/http.ts";
 import {
   type AskAiContext,
   buildAskAiPrompt,
@@ -8,13 +10,15 @@ import {
 import {
   applyTaxGuidance,
   buildTaxGuidancePromptBlock,
+  DEDUCTION_STATUSES,
   lookupTaxGuidance,
 } from "./tax-guidance.ts";
 
 const OPENAI_API_KEY = Deno.env.get("OPENAI_API_KEY")!;
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
-const DEFAULT_TAX_YEAR = 2026;
+const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const DEFAULT_BOOK_YEAR = new Date().getUTCFullYear();
 const ASK_AI_MODEL = Deno.env.get("ASK_AI_MODEL") || "gpt-4.1-mini";
 const ASK_AI_RESEARCH_MODEL = Deno.env.get("ASK_AI_RESEARCH_MODEL") ||
   "gpt-4.1";
@@ -45,7 +49,7 @@ const ASK_AI_RESPONSE_FORMAT = {
       confidence: { type: "string", enum: ["High", "Medium", "Low"] },
       deduction_status: {
         type: "string",
-        enum: ["Deductible", "Review Required", "Potentially Non-Deductible"],
+        enum: [...DEDUCTION_STATUSES],
       },
       tax_consideration: { type: "string" },
       follow_up_question: { type: "string" },
@@ -120,11 +124,21 @@ Deno.serve(async (req) => {
       receiptItemContext,
       taxYear,
       tax_year,
-    } = await req.json();
+    } = await parseJsonBody(req, 32 * 1024);
 
-    if (!userInput || !Array.isArray(categories)) {
+    const normalizedUserInput = String(userInput || "").trim();
+    if (
+      !normalizedUserInput ||
+      normalizedUserInput.length > 2000 ||
+      !Array.isArray(categories) ||
+      categories.length < 1 ||
+      categories.length > 64
+    ) {
       return new Response(
-        JSON.stringify({ error: "Missing userInput or categories" }),
+        JSON.stringify({
+          error:
+            "Provide a question of 2,000 characters or fewer and 1 to 64 categories.",
+        }),
         {
           status: 400,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -133,38 +147,69 @@ Deno.serve(async (req) => {
     }
 
     const normalizedCategories = normalizeCategories(categories);
-    const requestedTaxYear = Number(taxYear ?? tax_year);
-    const effectiveTaxYear =
-      Number.isInteger(requestedTaxYear) && requestedTaxYear >= 2020 &&
-        requestedTaxYear <= 2100
-        ? requestedTaxYear
-        : DEFAULT_TAX_YEAR;
-    const askAiContext = {
-      user_input: String(userInput),
-      tax_year: effectiveTaxYear,
-      transaction: transactionContext && typeof transactionContext === "object"
+    if (
+      normalizedCategories.some((category) => category.name.length > 120) ||
+      JSON.stringify(normalizedCategories).length > 24_000
+    ) {
+      throw new HttpError(400, "Category input is too large.");
+    }
+    const transactionRecord =
+      transactionContext && typeof transactionContext === "object"
+        ? transactionContext as Record<string, unknown>
+        : null;
+    const receiptItemRecord =
+      receiptItemContext && typeof receiptItemContext === "object"
+        ? receiptItemContext as Record<string, unknown>
+        : null;
+    const requestedBookYear = Number(taxYear ?? tax_year);
+    const transactionBookYear = deriveTransactionBookYear(
+      transactionRecord?.date,
+    );
+    const effectiveBookYear = isValidBookYear(requestedBookYear)
+      ? requestedBookYear
+      : transactionBookYear ?? DEFAULT_BOOK_YEAR;
+    const bookYearBasis = isValidBookYear(requestedBookYear)
+      ? "requested-book-year"
+      : transactionBookYear
+      ? "transaction-date"
+      : "current-calendar-year-fallback";
+    const askAiContext: AskAiContext = {
+      user_input: normalizedUserInput,
+      tax_year: effectiveBookYear,
+      transaction: transactionRecord
         ? {
-          title: String(transactionContext.title || "").trim() || null,
-          vendor: String(transactionContext.vendor || "").trim() || null,
-          amount: Number(transactionContext.amount),
-          institution: String(transactionContext.institution || "").trim() ||
+          date: String(transactionRecord.date || "").trim() || null,
+          title: String(transactionRecord.title || "").trim() || null,
+          vendor: String(transactionRecord.vendor || "").trim() || null,
+          amount: Number(transactionRecord.amount),
+          institution: String(transactionRecord.institution || "").trim() ||
             null,
           current_category:
-            String(transactionContext.current_category || "").trim() || null,
+            String(transactionRecord.current_category || "").trim() || null,
         }
         : undefined,
-      receipt_item: receiptItemContext && typeof receiptItemContext === "object"
+      receipt_item: receiptItemRecord
         ? {
-          item_number: String(receiptItemContext.item_number || "").trim() ||
+          item_number: String(receiptItemRecord.item_number || "").trim() ||
             null,
-          product_name: String(receiptItemContext.product_name || "").trim() ||
+          product_name: String(receiptItemRecord.product_name || "").trim() ||
             null,
-          receipt_label:
-            String(receiptItemContext.receipt_label || "").trim() || null,
-          amount: Number(receiptItemContext.amount),
+          receipt_label: String(receiptItemRecord.receipt_label || "").trim() ||
+            null,
+          amount: Number(receiptItemRecord.amount),
         }
         : undefined,
     };
+    const serviceClient = createClient(
+      SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY,
+    );
+    await enforceAiUsageLimit(serviceClient, user.id, {
+      operation: "ask-ai",
+      burstLimit: 12,
+      dailyLimit: 200,
+    });
+
     const taxGuidance = lookupTaxGuidance(askAiContext, normalizedCategories);
     const taxResearch = await runTaxResearchIfNeeded(askAiContext, taxGuidance);
     const prompt = buildAskAiPrompt(
@@ -185,7 +230,12 @@ Deno.serve(async (req) => {
     return new Response(
       JSON.stringify({
         ...parsed,
-        tax_year: effectiveTaxYear,
+        // Keep tax_year for existing clients. It is a bookkeeping suggestion,
+        // not a determination of the year used on a filed return.
+        tax_year: effectiveBookYear,
+        book_year_suggestion: effectiveBookYear,
+        book_year_basis: bookYearBasis,
+        filing_year_determined: false,
         tax_research_used: taxResearch.used,
         tax_research_sources: taxResearch.sources,
       }),
@@ -194,11 +244,22 @@ Deno.serve(async (req) => {
       },
     );
   } catch (e: any) {
+    const status = e instanceof HttpError ? e.status : 500;
+    const retryAfter = e instanceof HttpError &&
+        e.details && typeof e.details === "object"
+      ? Number((e.details as Record<string, unknown>).retry_after_seconds)
+      : 0;
     return new Response(
       JSON.stringify({ error: e?.message || "ask-ai failed" }),
       {
-        status: 500,
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
+        status,
+        headers: {
+          ...corsHeaders,
+          "Content-Type": "application/json",
+          ...(retryAfter > 0
+            ? { "Retry-After": String(Math.ceil(retryAfter)) }
+            : {}),
+        },
       },
     );
   }
@@ -295,7 +356,9 @@ function shouldRequestTaxResearch(
   if (!guidance) return false;
   if (guidance.follow_up_question) return false;
 
-  return guidance.deduction_status !== "Deductible";
+  return !new Set(["Deductible", "Inventory / COGS Input"]).has(
+    guidance.deduction_status,
+  );
 }
 
 async function runTaxResearchIfNeeded(
@@ -392,7 +455,9 @@ function buildTaxResearchPrompt(
   guidance: ReturnType<typeof lookupTaxGuidance>,
 ): string {
   const details = [
-    `Tax year: ${context.tax_year || DEFAULT_TAX_YEAR}`,
+    `Book-year suggestion (not a filing-year determination): ${
+      context.tax_year || DEFAULT_BOOK_YEAR
+    }`,
     `User explanation: ${context.user_input}`,
     context.transaction?.title
       ? `Transaction title: ${context.transaction.title}`
@@ -420,6 +485,18 @@ function buildTaxResearchPrompt(
     "",
     details,
   ].join("\n");
+}
+
+function isValidBookYear(value: number): boolean {
+  return Number.isInteger(value) && value >= 2020 && value <= 2100;
+}
+
+function deriveTransactionBookYear(value: unknown): number | null {
+  const match = /^(\d{4})-\d{2}-\d{2}/.exec(String(value || "").trim());
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  return isValidBookYear(year) ? year : null;
 }
 
 function buildTaxResearchPromptBlock(research: TaxResearchResult): string {

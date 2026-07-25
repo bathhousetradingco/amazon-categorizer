@@ -1,12 +1,18 @@
 import type { AskAiCategory, AskAiContext } from "./prompt.ts";
 
+export const DEDUCTION_STATUSES = [
+  "Deductible",
+  "Inventory / COGS Input",
+  "Review Required",
+  "Potentially Non-Deductible",
+] as const;
+
+export type DeductionStatus = typeof DEDUCTION_STATUSES[number];
+
 export type TaxGuidance = {
   id: string;
   recommended_category: string;
-  deduction_status:
-    | "Deductible"
-    | "Review Required"
-    | "Potentially Non-Deductible";
+  deduction_status: DeductionStatus;
   confidence: "High" | "Medium" | "Low";
   reasoning: string;
   tax_consideration: string;
@@ -89,13 +95,14 @@ export function lookupTaxGuidance(
         "COGS - Resale Inventory",
         "Needs Review",
       ],
-      deduction_status: "Deductible",
+      deduction_status: "Inventory / COGS Input",
       confidence: "High",
       reasoning:
         "The item is bought for resale without becoming an operating supply.",
       tax_consideration:
-        "Inventory bought for resale belongs in inventory tracking rather than office or supplies expense. Final COGS should come from units sold or period-end inventory records.",
-      source_summary: "Schedule C Part III COGS/inventory treatment.",
+        "This purchase is an inventory acquisition-cost input. It is held in inventory and recognized through the period-end COGS rollforward as the related goods are sold, not recorded as a current operating expense or as already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 and Schedule C Part III lines 35-42 inventory/COGS treatment.",
     });
   }
 
@@ -105,14 +112,19 @@ export function lookupTaxGuidance(
   ) {
     return guidance(availableCategories, {
       id: "freight-in",
-      categories: ["Needs Review"],
-      deduction_status: "Review Required",
+      categories: [
+        "Inventory - Freight In",
+        "COGS - Shipping from Suppliers",
+        "Needs Review",
+      ],
+      deduction_status: "Inventory / COGS Input",
       confidence: "High",
       reasoning:
         "Shipping paid to receive inventory, ingredients, or product packaging is supplier freight, not customer shipping.",
       tax_consideration:
-        "The old supplier-shipping category is deprecated. Review the receipt and fold this amount into the related inventory bucket if it was separately stated.",
-      source_summary: "Schedule C inventory/freight-in treatment.",
+        "This freight is an inventory acquisition-cost input. It is held with the related inventory and recognized through the period-end COGS rollforward as the related goods are sold or consumed, not recorded as a current shipping expense or as already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 inventory/freight-in treatment and IRS Pub. 551 cost-basis guidance.",
     });
   }
 
@@ -124,13 +136,31 @@ export function lookupTaxGuidance(
     return guidance(availableCategories, {
       id: "product-packaging",
       categories: ["Inventory - Packaging", "COGS - Packaging", "Needs Review"],
-      deduction_status: "Deductible",
+      deduction_status: "Inventory / COGS Input",
       confidence: "High",
       reasoning:
         "Packaging or labels that stay with the product at sale belong with inventory/product cost rather than office supplies.",
       tax_consideration:
-        "Keep product packaging separate from shipping materials and general office consumables. Final COGS should come from units sold or period-end inventory records.",
-      source_summary: "Schedule C Part III COGS/inventory support.",
+        "This product packaging is an inventory/production-cost input. It is held in inventory and recognized through the period-end COGS rollforward as the related goods are sold, not recorded as a current supplies expense or as already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 and Schedule C Part III inventory/COGS guidance for containers and product costs.",
+    });
+  }
+
+  if (isProductionSupplyUseCase(combinedText, useText)) {
+    return guidance(availableCategories, {
+      id: "production-supplies",
+      categories: ["Production Supplies", "Needs Review"],
+      deduction_status: "Review Required",
+      confidence: "Medium",
+      reasoning:
+        "The item appears to support manufacturing but does not become part of the finished product.",
+      tax_consideration:
+        "Manufacturing supplies and allocable production overhead may belong in inventory/COGS, while some ordinary consumables may be current expenses. The facts and the business's accounting method must be reviewed before export.",
+      follow_up_question:
+        "Is this consumed directly in production, and does your accounting method capitalize this type of manufacturing supply or overhead into inventory?",
+      source_summary:
+        "IRS Pub. 334, Pub. 583, and Schedule C inventory and accounting-method guidance.",
     });
   }
 
@@ -142,14 +172,14 @@ export function lookupTaxGuidance(
         "COGS - Ingredients",
         "Needs Review",
       ],
-      deduction_status: "Deductible",
+      deduction_status: "Inventory / COGS Input",
       confidence: "Medium",
       reasoning:
         "The explanation says the item is used as a product input, so the business-use category should follow raw-material inventory rather than a general expense bucket.",
       tax_consideration:
-        "Confirm the item physically becomes part of products sold before treating it as inventory. Final COGS should come from units sold or period-end inventory records.",
+        "Confirm the item physically becomes part of products sold. It is an inventory/production-cost input recognized through the period-end COGS rollforward as related goods are sold or consumed, not a current operating expense or already-recognized COGS.",
       source_summary:
-        "Schedule C distinguishes inventory/COGS from ordinary expense categories.",
+        "IRS Pub. 334 and Schedule C Part III distinguish inventory/COGS inputs from current operating expenses.",
     });
   }
 
@@ -296,6 +326,24 @@ export function lookupTaxGuidance(
       tax_consideration:
         "Advertising maps to Schedule C line 8 when ordinary and necessary for the business.",
       source_summary: "Schedule C line 8 advertising.",
+    });
+  }
+
+  if (
+    /\b(bank (?:service )?fee|monthly (?:account )?(?:service )?fee|wire fee|ach fee|overdraft fee|nsf fee|returned payment fee)\b/
+      .test(combinedText)
+  ) {
+    return guidance(availableCategories, {
+      id: "bank-fees",
+      categories: ["Bank Fees", "Needs Review"],
+      deduction_status: "Deductible",
+      confidence: "High",
+      reasoning:
+        "The charge appears to be a fee from the business bank account rather than a transfer, principal payment, processor commission, or interest charge.",
+      tax_consideration:
+        "Business bank fees are generally listed separately with other Schedule C expenses; keep interest and merchant-processing commissions in their dedicated categories.",
+      source_summary:
+        "Schedule C line 27a other-expense itemization and ordinary business expense treatment.",
     });
   }
 
@@ -475,7 +523,113 @@ export function lookupTaxGuidance(
     });
   }
 
+  const currentCategory = String(
+    context.transaction?.current_category || "",
+  ).trim();
+  const currentInventoryGuidance = lookupCurrentInventoryCategoryGuidance(
+    currentCategory,
+    availableCategories,
+  );
+  if (currentInventoryGuidance) return currentInventoryGuidance;
+
+  if (currentCategory === "Production Supplies") {
+    return guidance(availableCategories, {
+      id: "current-production-supplies",
+      categories: ["Production Supplies", "Needs Review"],
+      deduction_status: "Review Required",
+      confidence: "Medium",
+      reasoning:
+        "The current category is Production Supplies, which needs tax-treatment review even when the operational category is correct.",
+      tax_consideration:
+        "Manufacturing supplies and allocable production overhead may belong in inventory/COGS, while some ordinary consumables may be current expenses. Confirm the facts and accounting method before export.",
+      follow_up_question:
+        "Is this consumed directly in production, and does your accounting method capitalize this type of manufacturing supply or overhead into inventory?",
+      source_summary:
+        "IRS Pub. 334, Pub. 583, and Schedule C inventory and accounting-method guidance.",
+    });
+  }
+
   return null;
+}
+
+function lookupCurrentInventoryCategoryGuidance(
+  currentCategory: string,
+  availableCategories: Set<string>,
+): TaxGuidance | null {
+  const rules = [
+    {
+      id: "current-raw-material-inventory",
+      names: ["Inventory - Raw Materials", "COGS - Ingredients"],
+      categories: [
+        "Inventory - Raw Materials",
+        "COGS - Ingredients",
+        "Needs Review",
+      ],
+      reasoning:
+        "The current category identifies this purchase as a raw-material inventory input.",
+      tax_consideration:
+        "Raw materials are inventory/production-cost inputs recognized through the period-end COGS rollforward as related goods are sold or consumed, not current operating expenses or already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 and Schedule C Part III inventory/COGS guidance.",
+    },
+    {
+      id: "current-product-packaging-inventory",
+      names: ["Inventory - Packaging", "COGS - Packaging"],
+      categories: [
+        "Inventory - Packaging",
+        "COGS - Packaging",
+        "Needs Review",
+      ],
+      reasoning:
+        "The current category identifies this purchase as product-packaging inventory.",
+      tax_consideration:
+        "Product packaging that accompanies the product is an inventory/production-cost input recognized through the period-end COGS rollforward as related goods are sold, not a current supplies expense or already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 and Schedule C Part III inventory/COGS guidance for containers and product costs.",
+    },
+    {
+      id: "current-resale-inventory",
+      names: ["Inventory - Resale", "COGS - Resale Inventory"],
+      categories: [
+        "Inventory - Resale",
+        "COGS - Resale Inventory",
+        "Needs Review",
+      ],
+      reasoning:
+        "The current category identifies this purchase as merchandise held for resale.",
+      tax_consideration:
+        "Resale purchases are inventory acquisition-cost inputs recognized through the period-end COGS rollforward as the goods are sold, not current operating expenses or already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 and Schedule C Part III lines 35-42 inventory/COGS treatment.",
+    },
+    {
+      id: "current-freight-in-inventory",
+      names: ["Inventory - Freight In", "COGS - Shipping from Suppliers"],
+      categories: [
+        "Inventory - Freight In",
+        "COGS - Shipping from Suppliers",
+        "Needs Review",
+      ],
+      reasoning:
+        "The current category identifies this purchase as inbound freight that acquires inventory.",
+      tax_consideration:
+        "Freight-in is an inventory acquisition-cost input recognized through the period-end COGS rollforward with the related goods, not a current customer-shipping expense or already-recognized COGS.",
+      source_summary:
+        "IRS Pub. 334 inventory/freight-in treatment and IRS Pub. 551 cost-basis guidance.",
+    },
+  ];
+  const rule = rules.find((entry) => entry.names.includes(currentCategory));
+  if (!rule) return null;
+
+  return guidance(availableCategories, {
+    id: rule.id,
+    categories: rule.categories,
+    deduction_status: "Inventory / COGS Input",
+    confidence: "Medium",
+    reasoning: rule.reasoning,
+    tax_consideration: rule.tax_consideration,
+    source_summary: rule.source_summary,
+  });
 }
 
 export function buildTaxGuidancePromptBlock(
@@ -504,13 +658,17 @@ export function applyTaxGuidance(
   guidance: TaxGuidance | null,
   categories: AskAiCategory[],
 ): AskAiResult {
-  if (!guidance) return result;
+  const safeResult = {
+    ...result,
+    deduction_status: normalizeDeductionStatus(result.deduction_status),
+  };
+  if (!guidance) return safeResult;
 
   const allowed = new Set(categories.map((category) => category.name));
   const recommendedCategory = allowed.has(guidance.recommended_category)
     ? guidance.recommended_category
     : "Needs Review";
-  const modelCategory = String(result.category || "").trim();
+  const modelCategory = String(safeResult.category || "").trim();
   const hasAllowedModelCategory = allowed.has(modelCategory);
   const shouldForce = shouldForceTaxSafetyOverride(guidance);
   const category = shouldForce
@@ -521,26 +679,39 @@ export function applyTaxGuidance(
   const usedGuidanceFallback = !shouldForce && !hasAllowedModelCategory;
   const shouldApplyGuidanceOverlay = shouldForce || usedGuidanceFallback ||
     modelCategory === recommendedCategory;
+  const shouldApplyGuidanceStatus = shouldForce || usedGuidanceFallback ||
+    (modelCategory === recommendedCategory &&
+      shouldEnforceGuidanceTaxStatus(guidance));
 
   return {
-    ...result,
+    ...safeResult,
     category,
     confidence: shouldForce || usedGuidanceFallback
       ? guidance.confidence
-      : result.confidence,
-    deduction_status: shouldForce || usedGuidanceFallback
+      : safeResult.confidence,
+    deduction_status: shouldApplyGuidanceStatus
       ? guidance.deduction_status
-      : result.deduction_status,
+      : safeResult.deduction_status,
     reasoning: shouldForce || usedGuidanceFallback
-      ? mergeSentences(result.reasoning, guidance.reasoning)
-      : result.reasoning,
+      ? mergeSentences(safeResult.reasoning, guidance.reasoning)
+      : safeResult.reasoning,
     tax_consideration: shouldApplyGuidanceOverlay
-      ? mergeSentences(result.tax_consideration, guidance.tax_consideration)
-      : result.tax_consideration,
+      ? mergeSentences(
+        safeResult.tax_consideration,
+        guidance.tax_consideration,
+      )
+      : safeResult.tax_consideration,
     follow_up_question: shouldApplyGuidanceOverlay
-      ? result.follow_up_question || guidance.follow_up_question || ""
-      : result.follow_up_question || "",
+      ? safeResult.follow_up_question || guidance.follow_up_question || ""
+      : safeResult.follow_up_question || "",
   };
+}
+
+export function normalizeDeductionStatus(value: unknown): DeductionStatus {
+  const normalized = String(value || "").trim();
+  return DEDUCTION_STATUSES.includes(normalized as DeductionStatus)
+    ? normalized as DeductionStatus
+    : "Review Required";
 }
 
 function shouldForceTaxSafetyOverride(guidance: TaxGuidance): boolean {
@@ -550,18 +721,29 @@ function shouldForceTaxSafetyOverride(guidance: TaxGuidance): boolean {
   ]).has(guidance.id);
 }
 
+function shouldEnforceGuidanceTaxStatus(guidance: TaxGuidance): boolean {
+  return guidance.deduction_status === "Inventory / COGS Input" ||
+    guidance.id === "production-supplies" ||
+    guidance.id === "current-production-supplies";
+}
+
 function guidance(
   availableCategories: Set<string>,
   input: Omit<TaxGuidance, "recommended_category"> & { categories: string[] },
 ): TaxGuidance {
   const { categories, ...rest } = input;
+  const recommendedCategory = chooseAvailableCategory(
+    availableCategories,
+    categories,
+  );
 
   return {
     ...rest,
-    recommended_category: chooseAvailableCategory(
-      availableCategories,
-      categories,
-    ),
+    recommended_category: recommendedCategory,
+    deduction_status: recommendedCategory === "Needs Review" &&
+        rest.deduction_status === "Inventory / COGS Input"
+      ? "Review Required"
+      : rest.deduction_status,
   };
 }
 
@@ -664,6 +846,20 @@ function isProductInputUseCase(text: string): boolean {
 
   return /\b(ingredient|ingredients|raw material|goes in|go into|put in|inside (?:the )?product|used in (?:the )?(?:product|products|soap|scrub|batch|formula)|for (?:making|manufacturing|producing) (?:products?|soap|scrub)|soap batch|scrub batch|formula|formulation|make products?|making products?|used in products?)\b/
     .test(text);
+}
+
+function isProductionSupplyUseCase(
+  combinedText: string,
+  useText: string,
+): boolean {
+  const isProductionContext =
+    /\b(production|manufactur|making|make|mixing|soap batch|product batch|studio sanitation|sanitize|sanitizing)\b/
+      .test(useText);
+  const isConsumableSupply =
+    /\b(gloves?|mixing sticks?|stir sticks?|sanitizing alcohol|isopropyl alcohol|paper towels?|mold liners?|disposable pipettes?|disposable droppers?|shop towels?|production wipes?|small production buckets?|small production containers?)\b/
+      .test(combinedText);
+
+  return isProductionContext && isConsumableSupply;
 }
 
 function isProductPackagingUseCase(

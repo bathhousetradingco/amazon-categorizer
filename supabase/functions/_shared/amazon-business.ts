@@ -44,7 +44,19 @@ export type AmazonBusinessOrderLineItemsReport = {
   request_ids: string[];
 };
 
-export type AmazonBusinessLineItemSupersedeReason = "canceled" | "zero_amount";
+export type AmazonBusinessLineItemSupersedeReason =
+  | "canceled"
+  | "nonfinal_status"
+  | "zero_amount"
+  | "unknown_status";
+
+const AMAZON_BUSINESS_FINAL_ORDER_STATUS = "closed";
+const AMAZON_BUSINESS_NONFINAL_ORDER_STATUSES = new Set([
+  "pending_approval",
+  "payment_confirmed",
+  "pending_fulfillment",
+  "pending",
+]);
 
 const REGION_ENDPOINTS: Record<
   AmazonBusinessRegion,
@@ -273,12 +285,125 @@ export async function fetchAmazonBusinessOrderLineItemReport(input: {
     nextPageToken = String(payload?.nextPageToken || "").trim();
   } while (nextPageToken);
 
+  const orderStatusReport = await fetchAmazonBusinessOrderStatuses(input);
+  pageCount += orderStatusReport.page_count;
+  requestIds.push(...orderStatusReport.request_ids);
+  const statusEnrichedItems = items.map((item) => ({
+    ...item,
+    order_status: orderStatusReport.statuses.get(item.order_id) ||
+      item.order_status,
+  }));
+
   return {
-    items,
+    items: statusEnrichedItems,
     raw_count: rawCount,
     page_count: pageCount,
     request_ids: requestIds,
   };
+}
+
+async function fetchAmazonBusinessOrderStatuses(input: {
+  accessToken: string;
+  region: AmazonBusinessRegion;
+  marketplaceRegion?: string;
+  sandbox: boolean;
+  orderStartDate: string;
+  orderEndDate: string;
+  orderIds?: string[];
+}): Promise<{
+  statuses: Map<string, string>;
+  page_count: number;
+  request_ids: string[];
+}> {
+  const baseUrl = getAmazonBusinessEndpoint(input.region, input.sandbox);
+  const statuses = new Map<string, string>();
+  const requestIds: string[] = [];
+  let pageCount = 0;
+  let nextPageToken = "";
+
+  do {
+    pageCount += 1;
+    const url = new URL(`${baseUrl}/reports/2025-06-09/orderReports`);
+    url.searchParams.set("orderStartDate", input.orderStartDate);
+    url.searchParams.set("orderEndDate", input.orderEndDate);
+    url.searchParams.set(
+      "region",
+      normalizeAmazonBusinessMarketplaceRegion(input.marketplaceRegion),
+    );
+    if (nextPageToken) url.searchParams.set("nextPageToken", nextPageToken);
+
+    const response = await fetchWithTimeout(url, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "x-amz-access-token": input.accessToken,
+      },
+    }, 30000);
+    const payload = await response.json().catch(() => null);
+    const requestId = response.headers.get("x-amzn-requestid") ||
+      response.headers.get("x-amzn-request-id") ||
+      response.headers.get("x-amz-request-id") ||
+      "";
+    if (requestId) requestIds.push(requestId);
+
+    if (!response.ok) {
+      const amazonMessage = firstAmazonErrorMessage(payload);
+      throw new HttpError(
+        502,
+        [
+          `Amazon Business order status request failed (${response.status})`,
+          requestId ? `request ${requestId}` : "",
+          amazonMessage,
+        ].filter(Boolean).join(": "),
+        {
+          status: response.status,
+          request_id: requestId || undefined,
+          body: payload,
+        },
+      );
+    }
+
+    const rawOrders = Array.isArray(payload?.ordersReport)
+      ? payload.ordersReport
+      : Array.isArray(payload?.orderReports)
+      ? payload.orderReports
+      : Array.isArray(payload?.orderReport)
+      ? payload.orderReport
+      : [];
+    for (const rawOrder of rawOrders) {
+      const normalized = normalizeAmazonBusinessOrderStatus(rawOrder);
+      if (normalized) {
+        statuses.set(normalized.order_id, normalized.order_status);
+      }
+    }
+    nextPageToken = String(payload?.nextPageToken || "").trim();
+  } while (nextPageToken);
+
+  return { statuses, page_count: pageCount, request_ids: requestIds };
+}
+
+export function normalizeAmazonBusinessOrderStatus(
+  value: unknown,
+): { order_id: string; order_status: string } | null {
+  const record = objectValue(value);
+  const orderMetadata = objectValue(record.orderMetadata);
+  const orderId = firstString(record, [
+    "orderId",
+    "amazonOrderId",
+    "orderIdentifier",
+    "orderNumber",
+  ]) ||
+    firstString(orderMetadata, [
+      "orderId",
+      "amazonOrderId",
+      "orderIdentifier",
+      "orderNumber",
+    ]);
+  const orderStatus = firstString(record, ["orderStatus", "status"]);
+
+  return orderId && orderStatus
+    ? { order_id: orderId, order_status: orderStatus }
+    : null;
 }
 
 function firstAmazonErrorMessage(payload: unknown): string {
@@ -346,7 +471,8 @@ export function normalizeAmazonOrderLineItem(
     firstString(record, ["orderDate", "purchaseDate", "orderedDate"]) ||
     firstString(orderMetadata, ["orderDate", "purchaseDate", "orderedDate"]);
   const charges = findChargeRecord(record);
-  const principalCharge = findChargeAmount(record, [
+  const subtotalCharge = findChargeAmount(record, [
+    "subtotal",
     "principal",
     "item_price",
     "product",
@@ -360,7 +486,7 @@ export function normalizeAmazonOrderLineItem(
     "lineItemSubtotal",
   ]) ??
     firstMoney(charges, ["subtotal", "principal", "itemSubtotal"]) ??
-    principalCharge.amount;
+    subtotalCharge.amount;
   const itemTax =
     firstMoney(record, ["itemTax", "tax", "taxAmount", "lineItemTax"]) ??
       firstMoney(charges, ["tax", "taxAmount"]) ??
@@ -421,7 +547,7 @@ export function normalizeAmazonOrderLineItem(
     item_tax: itemTax,
     item_total: itemTotal,
     currency: firstCurrency(record) || firstCurrency(charges) ||
-      principalCharge.currency || taxCharge.currency ||
+      subtotalCharge.currency || taxCharge.currency ||
       netTotalCharge.currency || null,
     raw: record,
   };
@@ -439,6 +565,12 @@ export function amazonBusinessLineItemSupersedeReason(
   item: NormalizedAmazonOrderLineItem,
 ): AmazonBusinessLineItemSupersedeReason | null {
   if (isAmazonBusinessCanceledStatus(item.order_status)) return "canceled";
+  const status = normalizeAmazonBusinessOrderStatusValue(item.order_status);
+  if (!status) return "unknown_status";
+  if (AMAZON_BUSINESS_NONFINAL_ORDER_STATUSES.has(status)) {
+    return "nonfinal_status";
+  }
+  if (status !== AMAZON_BUSINESS_FINAL_ORDER_STATUS) return "unknown_status";
 
   const amount = amazonBusinessLineItemNetAmount(item);
   if (amount !== null && Math.round(Math.abs(amount) * 100) === 0) {
@@ -456,8 +588,16 @@ function amazonBusinessLineItemNetAmount(
 }
 
 function isAmazonBusinessCanceledStatus(value: unknown): boolean {
-  const status = String(value || "").trim().toLowerCase();
+  const status = normalizeAmazonBusinessOrderStatusValue(value);
   return status.includes("cancel") || status.includes("void");
+}
+
+function normalizeAmazonBusinessOrderStatusValue(value: unknown): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 async function exchangeAmazonToken(
@@ -588,8 +728,11 @@ function findChargeRecord(
 
 function findChargeAmount(
   record: Record<string, unknown>,
-  typeNeedles: string[],
+  acceptedTypes: string[],
 ): { amount: number | null; currency: string } {
+  const normalizedAcceptedTypes = new Set(
+    acceptedTypes.map(normalizeChargeType).filter(Boolean),
+  );
   const chargeLists = [
     record.charges,
     record.itemCharges,
@@ -600,9 +743,10 @@ function findChargeAmount(
     for (const charge of chargeList) {
       if (!charge || typeof charge !== "object") continue;
       const chargeRecord = charge as Record<string, unknown>;
-      const type = String(chargeRecord.type || chargeRecord.chargeType || "")
-        .toLowerCase();
-      if (!typeNeedles.some((needle) => type.includes(needle))) continue;
+      const type = normalizeChargeType(
+        chargeRecord.type || chargeRecord.chargeType,
+      );
+      if (!normalizedAcceptedTypes.has(type)) continue;
 
       return {
         amount: normalizeMoneyValue(chargeRecord.amount),
@@ -612,6 +756,14 @@ function findChargeAmount(
   }
 
   return { amount: null, currency: "" };
+}
+
+function normalizeChargeType(value: unknown): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 }
 
 function objectValue(value: unknown): Record<string, unknown> {

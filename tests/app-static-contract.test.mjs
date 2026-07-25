@@ -1,0 +1,321 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+
+const appJs = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
+const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+const receiptMigration = readFileSync(
+  new URL("../supabase/migrations/202607250001_receipt_verification.sql", import.meta.url),
+  "utf8"
+);
+const atomicReceiptMigration = readFileSync(
+  new URL("../supabase/migrations/202607250002_atomic_receipt_matching.sql", import.meta.url),
+  "utf8"
+);
+const receiptMatcher = readFileSync(
+  new URL("../supabase/functions/_shared/pending-receipts.ts", import.meta.url),
+  "utf8"
+);
+const legacyPagesWorkflowPath = new URL(
+  "../.github/workflows/deploy-pages.yml",
+  import.meta.url
+);
+const supabaseWorkflow = readFileSync(
+  new URL("../.github/workflows/deploy-supabase.yml", import.meta.url),
+  "utf8"
+);
+
+test("inventory categories are explicit COGS inputs rather than current expenses", () => {
+  assert.match(appJs, /name:"Inventory - Raw Materials",\s*class:"inventory"/);
+  assert.match(appJs, /name:"Inventory - Packaging",\s*class:"inventory"/);
+  assert.match(appJs, /name:"Inventory - Resale",\s*class:"inventory"/);
+  assert.match(appJs, /name:"Inventory - Freight In",\s*class:"inventory"/);
+  assert.match(appJs, /deduction_treatment: "inventory_asset_until_sold"/);
+  assert.match(appJs, /tax_group: "inventory_cogs_input"/);
+});
+
+test("production supplies stay in review and equipment has no automatic 2500 cutoff", () => {
+  assert.match(appJs, /name:"Production Supplies",\s*class:"special"/);
+  assert.match(appJs, /deduction_treatment: "cogs_vs_expense_review"/);
+  assert.doesNotMatch(appJs, /Equipment over \$2,500 \(capital asset\)/);
+});
+
+test("bank fees have a dedicated category instead of disappearing from review totals", () => {
+  assert.match(appJs, /name:"Bank Fees",\s*class:"expense"/);
+  assert.match(appJs, /"Bank Fees": \{[\s\S]*Schedule C Line 27a/);
+});
+
+test("book year is derived and AI accepts the inventory input status", () => {
+  assert.doesNotMatch(appJs, /DEFAULT_TAX_YEAR/);
+  assert.match(appJs, /getTransactionBookYear/);
+  assert.match(appJs, /"Inventory \/ COGS Input"/);
+  assert.match(appJs, /filing year not determined/i);
+});
+
+test("export contains inventory inputs and an honest COGS rollforward", () => {
+  assert.match(appJs, /"Inventory Inputs"/);
+  assert.match(appJs, /"COGS Rollforward"/);
+  assert.match(appJs, /Beginning inventory/);
+  assert.match(appJs, /Ending inventory/);
+  assert.match(appJs, /line 36[\s\S]*raw-material and resale inputs/i);
+  assert.match(appJs, /app raw-material purchases are on line 36/i);
+  assert.match(appJs, /not filing-ready/i);
+});
+
+test("Excel exports preserve date-only calendar days across timezones", () => {
+  assert.match(appJs, /Domain\?\.parseDateOnlyAsUtc\?\.\(source\)/);
+  const worksheetCalls = appJs.match(/XLSX\.utils\.json_to_sheet\(/g) || [];
+  const utcOptions = appJs.match(/\{\s*UTC:\s*true\s*\}/g) || [];
+  assert.ok(worksheetCalls.length >= 6);
+  assert.equal(utcOptions.length, worksheetCalls.length);
+});
+
+test("invalid split allocations stay out of tax buckets and ready-only export", () => {
+  assert.match(appJs, /Invalid split allocations - review required/);
+  assert.match(appJs, /full source purchase is held in Needs Review/i);
+  assert.match(appJs, /Domain\?\.isValidSplitAllocation/);
+});
+
+test("category drill-down is explicitly an audited review-detail export", () => {
+  assert.match(appJs, /Export Review Detail/);
+  assert.match(appJs, /review-detail view, not a ready-only tax export/i);
+  assert.match(
+    appJs,
+    /currentCategoryBreakdownRows\.map\(\(\{ index: _index, \.\.\.row \}\) => row\)/
+  );
+  assert.match(appJs, /"Workflow Readiness"/);
+  assert.match(appJs, /"Receipt File Reference"/);
+});
+
+test("receipt verification is persisted and required for export readiness", () => {
+  assert.match(appJs, /RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT = true/);
+  assert.match(appJs, /setReceiptVerification/);
+  assert.match(receiptMigration, /receipt_verified boolean not null default false/);
+  assert.match(receiptMigration, /receipt_verified_at timestamptz/);
+  assert.match(receiptMigration, /receipt_verified_by uuid/);
+  assert.match(receiptMigration, /before update of receipt_url/i);
+  assert.match(receiptMatcher, /match_pending_receipt_to_transaction/);
+  assert.match(atomicReceiptMigration, /receipt_verified = false/);
+  assert.match(atomicReceiptMigration, /receipt_verified_at = null/);
+  assert.match(atomicReceiptMigration, /receipt_verified_by = null/);
+  assert.match(appJs, /ReceiptVerificationPending = true/);
+  assert.match(appJs, /ReceiptVerificationPending = false/);
+  assert.doesNotMatch(appJs, /verifiedAt = isVerified \? new Date\(\)\.toISOString\(\)/);
+});
+
+test("the domain module loads before the browser application", () => {
+  const domainPosition = indexHtml.indexOf("assets/app-domain.js");
+  const appPosition = indexHtml.indexOf("assets/app.js");
+  assert.notEqual(domainPosition, -1);
+  assert.notEqual(appPosition, -1);
+  assert.ok(domainPosition < appPosition);
+});
+
+test("browser dependencies are pinned, integrity checked, and constrained by CSP", () => {
+  assert.match(indexHtml, /@supabase\/supabase-js@2\.110\.8/);
+  assert.doesNotMatch(indexHtml, /@supabase\/supabase-js@2["'<]/);
+  assert.match(indexHtml, /papaparse@5\.4\.1[^>]+integrity="sha384-/);
+  assert.match(indexHtml, /xlsx-0\.20\.0[^>]+integrity="sha384-/);
+  assert.match(indexHtml, /supabase-js@2\.110\.8[^>]+integrity="sha384-/);
+  assert.match(indexHtml, /Content-Security-Policy/);
+  assert.match(indexHtml, /object-src 'none'/);
+});
+
+test("split category picking does not overwrite the primary category handler", () => {
+  assert.doesNotMatch(appJs, /window\.selectCategory\s*=/);
+  assert.match(appJs, /data-pick-category/);
+});
+
+test("receipt discounts are allocated into item costs rather than disappearing from split totals", () => {
+  assert.match(appJs, /detectedDiscountShares/);
+  assert.match(appJs, /getAssignedReceiptDiscount\(parsedItems\)/);
+  assert.doesNotMatch(appJs, /totalAmount\s*-\s*allocated\s*-\s*receiptDiscount/);
+});
+
+test("Plaid partial failures are reported as incomplete syncs", () => {
+  assert.match(appJs, /result\.sync_errors/);
+  assert.match(appJs, /Sync incomplete\./);
+  assert.match(appJs, /exchangeData\.sync_errors/);
+  assert.match(
+    appJs,
+    /Bank connected, but the initial transaction sync is incomplete\./,
+  );
+  assert.match(appJs, /Use Sync Plaid to retry before exporting/);
+  assert.doesNotMatch(appJs, /result\.errors\?\.length/);
+});
+
+test("legacy visible Plaid pending rows remain outside export readiness", () => {
+  assert.match(appJs, /Pending: r\.pending === true/);
+  assert.match(appJs, /"Source Pending": item\.Pending \? "Yes" : "No"/);
+  assert.match(appJs, /Source status: Pending settlement/);
+});
+
+test("receipt replacements use immutable upload paths before changing the database row", () => {
+  assert.match(appJs, /receipts\/\$\{item\.id\}-\$\{createClientId\(\)\}/);
+  assert.match(appJs, /bytes\[6\] = \(bytes\[6\] & 0x0f\) \| 0x40/);
+  assert.match(appJs, /upsert:\s*false/);
+  assert.doesNotMatch(appJs, /receipts\/\$\{item\.id\}\.\$\{safeExt\}/);
+  assert.doesNotMatch(appJs, /receipts\/\$\{item\.id\}\.jpg/);
+});
+
+test("production release publishes a compatible browser before final privilege lockdown", () => {
+  const databasePhase = supabaseWorkflow.indexOf(
+    "Apply backward-compatible database phase"
+  );
+  const functionsPhase = supabaseWorkflow.indexOf(
+    "Deploy Edge Functions"
+  );
+  const browserPhase = supabaseWorkflow.indexOf(
+    "Deploy compatible browser"
+  );
+  const lockdownPhase = supabaseWorkflow.indexOf(
+    "Apply post-frontend privilege lockdown"
+  );
+
+  assert.ok(databasePhase >= 0);
+  assert.ok(databasePhase < functionsPhase);
+  assert.ok(functionsPhase < browserPhase);
+  assert.ok(browserPhase < lockdownPhase);
+  assert.match(supabaseWorkflow, /migration list --db-url/);
+  assert.match(supabaseWorkflow, /deferred-migrations/);
+  assert.match(supabaseWorkflow, /202607250010_post_frontend_lockdown\.sql/);
+  assert.match(supabaseWorkflow, /actions\/deploy-pages@v4/);
+  assert.match(supabaseWorkflow, /Verify candidate is current main/);
+  assert.match(supabaseWorkflow, /Recheck current main before browser publication/);
+  assert.match(supabaseWorkflow, /git rev-parse FETCH_HEAD/);
+  assert.match(supabaseWorkflow, /group: production-release/);
+  assert.match(supabaseWorkflow, /cancel-in-progress: false/);
+  assert.equal(existsSync(legacyPagesWorkflowPath), false);
+});
+
+test("CSV import validates common and exported columns without corrupting split rows", () => {
+  assert.match(appJs, /normalizeCsvImportDate/);
+  assert.match(appJs, /\[\s*"Description",\s*"Title",\s*"Name"/);
+  assert.match(appJs, /\["Amount",\s*"Transaction Amount"\]/);
+  assert.match(appJs, /split-detail export rows cannot be safely re-imported/);
+  assert.match(appJs, /app-exported rows with a Transaction ID cannot be safely re-imported/);
+  assert.match(indexHtml, /App-exported rows with a Transaction ID/);
+  assert.match(appJs, /commitCsvImport/);
+});
+
+test("incomplete split balances remain visible in totals and full-scope exports", () => {
+  assert.match(appJs, /"Category Status": "Incomplete split allocation"/);
+  assert.match(appJs, /"Split Transaction": "Remainder"/);
+  assert.match(appJs, /addAmount\("Needs Review", Domain\.centsToAmount\(splitBalance\.balanceCents\)\)/);
+});
+
+test("nested dialogs and the split keypad isolate keyboard focus", () => {
+  assert.match(indexHtml, /id="keypadOverlay"[^>]*aria-hidden="true"/);
+  assert.match(appJs, /trapKeyboardFocus\(e, keypadOverlay\)/);
+  assert.match(appJs, /cancelNumericKeypad\(\)/);
+  assert.match(appJs, /obscureDialog/);
+  assert.match(appJs, /restoreObscuredDialog/);
+  assert.doesNotMatch(appJs, /<div class="modalItem" onclick=/);
+});
+
+test("AI responses cannot overwrite a newer modal and IRS links require the real HTTPS domain", () => {
+  assert.match(appJs, /signal: requestController\.signal/);
+  assert.match(appJs, /isCurrentAiRequest\(requestId\)/);
+  assert.match(appJs, /cancelActiveAiRequest\(\)/);
+  assert.match(appJs, /parsed\.protocol !== "https:"/);
+  assert.match(appJs, /hostname !== "irs\.gov" && !hostname\.endsWith\("\.irs\.gov"\)/);
+});
+
+test("accepting an AI category is single-flight and remains unready until saved", () => {
+  assert.match(indexHtml + appJs, /aiAcceptSuggestionBtn/);
+  const start = appJs.indexOf("async function applyAISuggestion");
+  const end = appJs.indexOf("\nfunction stripHtml", start);
+  const body = appJs.slice(start, end);
+  assert.match(body, /if\(categorySaveInFlight\)/);
+  assert.match(body, /categorySaveInFlight = true/);
+  assert.match(body, /categorySaveTransactionId = categoryMutationId/);
+  assert.match(body, /categorySaveTransactionId === categoryMutationId/);
+  assert.match(body, /item\.CategorySavePending = true/);
+  assert.match(body, /item\.CategorySavePending = false/);
+  assert.match(body, /acceptButton\.setAttribute\("aria-busy", "true"\)/);
+});
+
+test("manual source sync actions reject duplicate in-flight requests", () => {
+  assert.match(appJs, /if\(plaidSyncInFlight\)/);
+  assert.match(appJs, /if\(amazonBusinessSyncInFlight\)/);
+  assert.match(appJs, /setSourceActionBusy\("\.syncBtn"/);
+  assert.match(appJs, /setSourceActionBusy\("\.amazonSyncBtn"/);
+});
+
+test("Amazon reconciliation makes staged purchases explicit to manual and automatic sync users", () => {
+  assert.match(appJs, /result\.unreconciled_amazon_order_count/);
+  assert.match(appJs, /Unmatched Amazon orders held outside accounting totals/);
+  assert.match(appJs, /only confidently reconciled Amazon orders enter accounting totals/i);
+  assert.match(
+    appJs,
+    /if\(silent && \(result\.supersede_warning \|\| historyIncomplete/,
+  );
+  assert.match(appJs, /Amazon sync needs attention/);
+  assert.match(indexHtml, /amazonSyncStartDate/);
+  assert.match(indexHtml, /amazonSyncEndDate/);
+  assert.match(indexHtml, /Amazon purchases stay item by item/);
+  assert.match(indexHtml, /dates below only choose which order history to import/);
+  assert.match(appJs, /syncRange\.start_date = requestedStartDate/);
+  assert.match(appJs, /syncRange\.end_date = requestedEndDate/);
+  assert.match(appJs, /result\.nonfinal_status_amazon_line_items/);
+  assert.match(appJs, /result\.missing_date_amazon_line_items/);
+  assert.match(appJs, /No date or book year was invented/);
+  assert.match(appJs, /held until the order reaches CLOSED status/i);
+  assert.match(appJs, /result\.history_incomplete/);
+  assert.match(appJs, /Earlier purchases are not included in this run/i);
+  assert.match(
+    appJs,
+    /r\.source === "amazon_business"[\s\S]*r\.superseded_by_source === "amazon_business_sync_staging"/,
+  );
+  assert.match(appJs, /AccountingExcluded:[\s\S]*amazon_business_sync_staging/);
+  assert.match(appJs, /if\(d\.AccountingExcluded === true\) return/);
+  assert.match(appJs, /buildAccountingExcludedReviewRows/);
+  assert.match(appJs, /Review-visible; accounting-excluded/);
+  assert.match(appJs, /buildExportRows[\s\S]*item\.AccountingExcluded === true\) return/);
+  assert.match(indexHtml, /unreconciled_source/);
+});
+
+test("bank-side Amazon receipt evidence remains visible but never verifies item lines", () => {
+  assert.match(indexHtml, /unlinkedSourceReceiptPanel/);
+  assert.match(
+    appJs,
+    /hiddenReason\.startsWith\("amazon_business_receipt_evidence:"\)/,
+  );
+  assert.match(appJs, /Bank receipts not linked to Amazon items/);
+  assert.match(appJs, /they do not verify any Amazon item/i);
+  assert.match(appJs, /buildUnlinkedSourceReceiptRows/);
+  assert.match(appJs, /"Unlinked Receipts"/);
+});
+
+test("manual transaction creation reloads by immutable id and rejects double submit", () => {
+  assert.match(appJs, /if\(createTransactionInFlight\) return/);
+  assert.match(appJs, /await loadTransactions\(\{ skipAmazonAutoSync: true \}\)/);
+  assert.match(appJs, /data\.findIndex\(\(row\) => String\(row\?\.id/);
+  assert.doesNotMatch(appJs, /data\.unshift\(\{/);
+});
+
+test("transaction history loads in deterministic complete pages", () => {
+  assert.match(appJs, /fetchCompleteTransactionHistory/);
+  assert.match(appJs, /\.order\("date", \{ ascending: true \}\)\s*\.order\("id", \{ ascending: true \}\)\s*\.range\(/);
+  assert.match(appJs, /count: "exact"/);
+  assert.match(appJs, /rows\.length !== expectedCount/);
+});
+
+test("refreshed edge-function auth replaces the old authorization header", () => {
+  assert.match(appJs, /\.\.\.headers,\s*Authorization: `Bearer \$\{refreshed\.session\.access_token\}`/);
+  assert.doesNotMatch(appJs, /\.\.\.headers,\s*authorization: `Bearer \$\{refreshed\.session\.access_token\}`/);
+});
+
+test("stale receipt signing cannot reopen or overwrite another modal", () => {
+  assert.match(appJs, /beginModalAsyncTask/);
+  assert.match(appJs, /isCurrentModalAsyncTask\(modalTaskId\)/);
+  assert.match(appJs, /invalidateModalAsyncTasks\(\)/);
+  assert.match(appJs, /const \{ data: \{ session \} \} = await supabaseClient\.auth\.getSession\(\)/);
+});
+
+test("receipt analysis stays bound to its originating transaction", () => {
+  assert.match(appJs, /const analysisTransactionId = String\(item\.id\)/);
+  assert.match(appJs, /data\[currentIndex\] === item/);
+  assert.match(appJs, /isDetectedReceiptContextCurrent/);
+  assert.match(appJs, /getAssignedReceiptDiscount\(parsedItems\)/);
+});

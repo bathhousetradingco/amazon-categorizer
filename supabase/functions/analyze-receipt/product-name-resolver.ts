@@ -3,7 +3,11 @@ import type { ParsedReceiptItem, ReceiptMerchant } from "./parser-types.ts";
 
 export type ResolvedProduct = {
   product_name: string;
-  source: "verified_lookup" | "lookup_cache" | "receipt_label" | "sams_club_search";
+  source:
+    | "verified_lookup"
+    | "lookup_cache"
+    | "receipt_label"
+    | "sams_club_search";
   confidence: "high" | "medium" | "low";
   receipt_label?: string;
   source_url?: string | null;
@@ -27,12 +31,18 @@ type CacheLookupRow = {
   last_checked_at?: string | null;
 };
 
-type CacheResolutionRow = Required<Pick<CacheLookupRow, "clean_name" | "source_url" | "brand" | "category">>;
+type CacheResolutionRow = Required<
+  Pick<CacheLookupRow, "clean_name" | "source_url" | "brand" | "category">
+>;
 
 type SearchResolution = {
   product_name: string;
   source_url?: string | null;
-  provider?: "samsclub_direct" | "sams_ads_catalog" | "serpapi_samsclub" | "duckduckgo_samsclub";
+  provider?:
+    | "samsclub_direct"
+    | "sams_ads_catalog"
+    | "serpapi_samsclub"
+    | "duckduckgo_samsclub";
 };
 
 type SamsAdsCatalogConfig = {
@@ -53,39 +63,52 @@ export async function resolveProductNames(
   merchant: ReceiptMerchant,
   itemNumbers: string[],
   parsedItems: ParsedReceiptItem[],
+  userId?: string,
 ): Promise<Record<string, ResolvedProduct>> {
   if (merchant === "misc") {
     return resolveMiscReceiptLabels(itemNumbers, parsedItems);
   }
 
-  const normalizedItemNumbers = [...new Set(itemNumbers.map(normalizeLookupKey).filter(Boolean))];
+  const normalizedItemNumbers = [
+    ...new Set(itemNumbers.map(normalizeLookupKey).filter(Boolean)),
+  ];
   if (!normalizedItemNumbers.length) return {};
 
   const receiptLabels = buildReceiptLabelMap(parsedItems);
-  const [verifiedRows, cacheRows] = await Promise.all([
-    loadVerifiedLookups(serviceClient, merchant, normalizedItemNumbers),
+  const [canonicalRows, ownedRows, cacheRows] = await Promise.all([
+    loadCanonicalLookups(serviceClient, merchant, normalizedItemNumbers),
+    loadOwnedVerifiedLookups(
+      serviceClient,
+      userId,
+      merchant,
+      normalizedItemNumbers,
+    ),
     loadCacheLookups(serviceClient, merchant, normalizedItemNumbers),
   ]);
 
-  const verifiedByItemNumber = new Map(
-    verifiedRows
-      .map((row) => ({
-        item_number: normalizeLookupKey(row?.item_number),
-        product_name: cleanLookupLabel(row?.product_name),
-      }))
-      .filter((row) => row.item_number && row.product_name)
-      .map((row) => [row.item_number, row.product_name]),
+  const verifiedByItemNumber = chooseVerifiedLookupRows(
+    canonicalRows,
+    ownedRows,
+    merchant,
   );
 
   const cacheByItemNumber = chooseBestCacheRows(cacheRows);
-  const unresolvedForSearch: Array<{ itemNumber: string; receiptLabel?: string }> = [];
-  const fallbackByItemNumber = new Map<string, { receiptLabel?: string; cacheRow?: CacheResolutionRow }>();
+  const unresolvedForSearch: Array<
+    { itemNumber: string; receiptLabel?: string }
+  > = [];
+  const fallbackByItemNumber = new Map<
+    string,
+    { receiptLabel?: string; cacheRow?: CacheResolutionRow }
+  >();
   const resolved: Record<string, ResolvedProduct> = {};
 
   for (const itemNumber of normalizedItemNumbers) {
     const receiptLabel = receiptLabels[itemNumber];
-    const builtInVerifiedName = merchant === "sams_club" ? BUILT_IN_SAMS_CLUB_LOOKUPS.get(itemNumber) : "";
-    const verifiedName = verifiedByItemNumber.get(itemNumber) || builtInVerifiedName;
+    const builtInVerifiedName = merchant === "sams_club"
+      ? BUILT_IN_SAMS_CLUB_LOOKUPS.get(itemNumber)
+      : "";
+    const verifiedName = verifiedByItemNumber.get(itemNumber) ||
+      builtInVerifiedName;
 
     if (verifiedName) {
       resolved[itemNumber] = {
@@ -126,11 +149,13 @@ export async function resolveProductNames(
       };
       continue;
     }
-
   }
 
   if (merchant === "sams_club" && unresolvedForSearch.length) {
-    const searchResolutions = await enrichSamsClubNames(serviceClient, unresolvedForSearch);
+    const searchResolutions = await enrichSamsClubNames(
+      serviceClient,
+      unresolvedForSearch,
+    );
 
     for (const [itemNumber, resolution] of searchResolutions.entries()) {
       const receiptLabel = receiptLabels[itemNumber];
@@ -153,7 +178,9 @@ export async function resolveProductNames(
         product_name: cacheRow.clean_name,
         source: "lookup_cache",
         confidence: "medium",
-        ...(fallback.receiptLabel ? { receipt_label: fallback.receiptLabel } : {}),
+        ...(fallback.receiptLabel
+          ? { receipt_label: fallback.receiptLabel }
+          : {}),
         ...(cacheRow.source_url ? { source_url: cacheRow.source_url } : {}),
         ...(cacheRow.brand ? { brand: cacheRow.brand } : {}),
         ...(cacheRow.category ? { category: cacheRow.category } : {}),
@@ -188,7 +215,10 @@ function resolveMiscReceiptLabels(
   }
 
   const resolved: Record<string, ResolvedProduct> = {};
-  for (const itemNumber of itemNumbers.map((value) => String(value || "").trim()).filter(Boolean)) {
+  for (
+    const itemNumber of itemNumbers.map((value) => String(value || "").trim())
+      .filter(Boolean)
+  ) {
     const receiptLabel = labels.get(itemNumber);
     if (!receiptLabel) continue;
     resolved[itemNumber] = {
@@ -202,7 +232,9 @@ function resolveMiscReceiptLabels(
   return resolved;
 }
 
-export function buildReceiptLabelMap(parsedItems: ParsedReceiptItem[]): Record<string, string> {
+export function buildReceiptLabelMap(
+  parsedItems: ParsedReceiptItem[],
+): Record<string, string> {
   const labels: Record<string, string> = {};
 
   for (const item of parsedItems) {
@@ -215,7 +247,9 @@ export function buildReceiptLabelMap(parsedItems: ParsedReceiptItem[]): Record<s
   return labels;
 }
 
-export function chooseBestCacheRows(rows: CacheLookupRow[]): Map<string, CacheResolutionRow> {
+export function chooseBestCacheRows(
+  rows: CacheLookupRow[],
+): Map<string, CacheResolutionRow> {
   const result = new Map<string, CacheResolutionRow>();
 
   const sortedRows = [...rows].sort((left, right) => {
@@ -240,7 +274,10 @@ export function chooseBestCacheRows(rows: CacheLookupRow[]): Map<string, CacheRe
   return result;
 }
 
-export function buildSamsClubSearchQuery(itemNumber: string, receiptLabel?: string): string {
+export function buildSamsClubSearchQuery(
+  itemNumber: string,
+  receiptLabel?: string,
+): string {
   const parts = [
     "site:samsclub.com",
     itemNumber,
@@ -250,11 +287,15 @@ export function buildSamsClubSearchQuery(itemNumber: string, receiptLabel?: stri
   return parts.join(" ");
 }
 
-export function extractSamsClubSearchResult(html: string): SearchResolution | null {
+export function extractSamsClubSearchResult(
+  html: string,
+): SearchResolution | null {
   const text = String(html || "");
   if (!text) return null;
 
-  const matches = text.matchAll(/<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi);
+  const matches = text.matchAll(
+    /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi,
+  );
   for (const match of matches) {
     const sourceUrl = normalizeSearchResultUrl(decodeHtml(match[1] || ""));
     if (!/samsclub\.com/i.test(sourceUrl)) continue;
@@ -307,7 +348,8 @@ export function extractSamsClubDirectSearchResolution(
   if (exactCandidate?.product_name) {
     return {
       product_name: exactCandidate.product_name,
-      source_url: exactCandidate.source_url || `https://www.samsclub.com/s/${targetItemNumber}`,
+      source_url: exactCandidate.source_url ||
+        `https://www.samsclub.com/s/${targetItemNumber}`,
       provider: "samsclub_direct",
     };
   }
@@ -315,12 +357,18 @@ export function extractSamsClubDirectSearchResolution(
   for (const candidate of candidates) {
     if (!candidate.product_name) continue;
     const candidateItemNumber = normalizeLookupKey(candidate.itemId);
-    const isExactItemId = Boolean(candidateItemNumber && candidateItemNumber === targetItemNumber);
-    if (!isExactItemId && receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, candidate.product_name)) continue;
+    const isExactItemId = Boolean(
+      candidateItemNumber && candidateItemNumber === targetItemNumber,
+    );
+    if (
+      !isExactItemId && receiptLabel &&
+      !isPlausibleSamsClubMatch(receiptLabel, candidate.product_name)
+    ) continue;
 
     return {
       product_name: candidate.product_name,
-      source_url: candidate.source_url || `https://www.samsclub.com/s/${targetItemNumber}`,
+      source_url: candidate.source_url ||
+        `https://www.samsclub.com/s/${targetItemNumber}`,
       provider: "samsclub_direct",
     };
   }
@@ -328,7 +376,9 @@ export function extractSamsClubDirectSearchResolution(
   return null;
 }
 
-function extractSamsClubCandidatesFromJsonScripts(html: string): Array<SearchResolution & { itemId?: string }> {
+function extractSamsClubCandidatesFromJsonScripts(
+  html: string,
+): Array<SearchResolution & { itemId?: string }> {
   const candidates: Array<SearchResolution & { itemId?: string }> = [];
   const scripts = html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi);
 
@@ -354,7 +404,9 @@ function extractSamsClubCandidatesFromJsonScripts(html: string): Array<SearchRes
 function extractEmbeddedJsonObjects(value: string): string[] {
   const matches = [
     ...value.matchAll(/self\.__next_f\.push\(\[\d+,\s*"([\s\S]*?)"\]\)/g),
-    ...value.matchAll(/window\.__WML_REDUX_INITIAL_STATE__\s*=\s*({[\s\S]*?});/g),
+    ...value.matchAll(
+      /window\.__WML_REDUX_INITIAL_STATE__\s*=\s*({[\s\S]*?});/g,
+    ),
     ...value.matchAll(/__NEXT_DATA__\s*=\s*({[\s\S]*?});/g),
   ];
 
@@ -387,7 +439,9 @@ function collectSamsClubCandidatesFromObject(
   if (!value || depth > 24) return;
 
   if (Array.isArray(value)) {
-    value.forEach((entry) => collectSamsClubCandidatesFromObject(entry, candidates, depth + 1));
+    value.forEach((entry) =>
+      collectSamsClubCandidatesFromObject(entry, candidates, depth + 1)
+    );
     return;
   }
 
@@ -430,16 +484,24 @@ function collectSamsClubCandidatesFromObject(
     });
   }
 
-  Object.values(record).forEach((entry) => collectSamsClubCandidatesFromObject(entry, candidates, depth + 1));
+  Object.values(record).forEach((entry) =>
+    collectSamsClubCandidatesFromObject(entry, candidates, depth + 1)
+  );
 }
 
-function extractSamsClubCandidatesFromAnchors(html: string): Array<SearchResolution & { itemId?: string }> {
+function extractSamsClubCandidatesFromAnchors(
+  html: string,
+): Array<SearchResolution & { itemId?: string }> {
   const candidates: Array<SearchResolution & { itemId?: string }> = [];
-  const anchors = html.matchAll(/<a\b[^>]+href=["']([^"']*\/(?:ip|p)\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi);
+  const anchors = html.matchAll(
+    /<a\b[^>]+href=["']([^"']*\/(?:ip|p)\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+  );
 
   for (const anchor of anchors) {
     const sourceUrl = normalizeSamsClubUrl(decodeHtml(anchor[1] || ""));
-    const productName = normalizeSamsClubProductTitle(stripHtml(decodeHtml(anchor[2] || "")));
+    const productName = normalizeSamsClubProductTitle(
+      stripHtml(decodeHtml(anchor[2] || "")),
+    );
     if (!productName || !sourceUrl) continue;
 
     candidates.push({
@@ -453,12 +515,16 @@ function extractSamsClubCandidatesFromAnchors(html: string): Array<SearchResolut
   return dedupeSamsClubCandidates(candidates);
 }
 
-function dedupeSamsClubCandidates(candidates: Array<SearchResolution & { itemId?: string }>): Array<SearchResolution & { itemId?: string }> {
+function dedupeSamsClubCandidates(
+  candidates: Array<SearchResolution & { itemId?: string }>,
+): Array<SearchResolution & { itemId?: string }> {
   const seen = new Set<string>();
   const deduped: Array<SearchResolution & { itemId?: string }> = [];
 
   for (const candidate of candidates) {
-    const key = `${candidate.itemId || ""}|${candidate.product_name}|${candidate.source_url || ""}`;
+    const key = `${candidate.itemId || ""}|${candidate.product_name}|${
+      candidate.source_url || ""
+    }`;
     if (seen.has(key)) continue;
     seen.add(key);
     deduped.push(candidate);
@@ -490,8 +556,13 @@ export function extractSamsClubCatalogSearchResolution(
   for (const candidate of candidates) {
     if (!candidate.product_name) continue;
     const candidateItemNumber = normalizeLookupKey(candidate.itemId);
-    const isExactItemId = Boolean(candidateItemNumber && candidateItemNumber === targetItemNumber);
-    if (!isExactItemId && receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, candidate.product_name)) continue;
+    const isExactItemId = Boolean(
+      candidateItemNumber && candidateItemNumber === targetItemNumber,
+    );
+    if (
+      !isExactItemId && receiptLabel &&
+      !isPlausibleSamsClubMatch(receiptLabel, candidate.product_name)
+    ) continue;
 
     return {
       product_name: candidate.product_name,
@@ -503,7 +574,9 @@ export function extractSamsClubCatalogSearchResolution(
   return null;
 }
 
-function buildSamsCatalogCandidates(entry: any): Array<SearchResolution & { itemId?: string }> {
+function buildSamsCatalogCandidates(
+  entry: any,
+): Array<SearchResolution & { itemId?: string }> {
   const candidates: Array<SearchResolution & { itemId?: string }> = [];
 
   const addCandidate = (itemId: unknown, name: unknown, url: unknown) => {
@@ -520,7 +593,11 @@ function buildSamsCatalogCandidates(entry: any): Array<SearchResolution & { item
 
   addCandidate(entry?.itemId, entry?.itemName, entry?.itemPageUrl);
 
-  for (const variant of Array.isArray(entry?.variantItems) ? entry.variantItems : []) {
+  for (
+    const variant of Array.isArray(entry?.variantItems)
+      ? entry.variantItems
+      : []
+  ) {
     addCandidate(
       variant?.variantItemId,
       variant?.variantItemName,
@@ -546,12 +623,16 @@ export function extractSamsClubProductPageName(html: string): string {
   if (normalizedMetaTitle) return normalizedMetaTitle;
 
   const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  return normalizeSamsClubProductTitle(stripHtml(decodeHtml(titleMatch?.[1] || "")));
+  return normalizeSamsClubProductTitle(
+    stripHtml(decodeHtml(titleMatch?.[1] || "")),
+  );
 }
 
 function extractJsonLdProductNames(html: string): string[] {
   const names: string[] = [];
-  const scripts = html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  const scripts = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi,
+  );
 
   for (const script of scripts) {
     const rawJson = decodeHtml(stripHtml(script[1] || ""));
@@ -577,22 +658,38 @@ function collectJsonLdProductNames(value: unknown, names: string[]) {
 
   const typeValue = record["@type"];
   const types = Array.isArray(typeValue) ? typeValue : [typeValue];
-  const isProduct = types.some((type) => String(type || "").toLowerCase() === "product");
+  const isProduct = types.some((type) =>
+    String(type || "").toLowerCase() === "product"
+  );
   if (isProduct && record.name) {
     names.push(cleanLookupLabel(record.name));
   }
 }
 
-function extractMetaContent(html: string, attrName: string, attrValue: string): string {
+function extractMetaContent(
+  html: string,
+  attrName: string,
+  attrValue: string,
+): string {
   const escapedValue = attrValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`<meta\\b(?=[^>]*\\b${attrName}=["']${escapedValue}["'])(?=[^>]*\\bcontent=["']([^"']+)["'])[^>]*>`, "i");
+  const pattern = new RegExp(
+    `<meta\\b(?=[^>]*\\b${attrName}=["']${escapedValue}["'])(?=[^>]*\\bcontent=["']([^"']+)["'])[^>]*>`,
+    "i",
+  );
   const match = html.match(pattern);
   return decodeHtml(match?.[1] || "");
 }
 
-function extractLinkHref(html: string, attrName: string, attrValue: string): string {
+function extractLinkHref(
+  html: string,
+  attrName: string,
+  attrValue: string,
+): string {
   const escapedValue = attrValue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`<link\\b(?=[^>]*\\b${attrName}=["']${escapedValue}["'])(?=[^>]*\\bhref=["']([^"']+)["'])[^>]*>`, "i");
+  const pattern = new RegExp(
+    `<link\\b(?=[^>]*\\b${attrName}=["']${escapedValue}["'])(?=[^>]*\\bhref=["']([^"']+)["'])[^>]*>`,
+    "i",
+  );
   const match = html.match(pattern);
   return decodeHtml(match?.[1] || "");
 }
@@ -614,7 +711,9 @@ export function normalizeSamsClubProductTitle(value: unknown): string {
     .trim();
 }
 
-export function isSearchableSamsClubReceiptLabel(receiptLabel: string | undefined): boolean {
+export function isSearchableSamsClubReceiptLabel(
+  receiptLabel: string | undefined,
+): boolean {
   const cleaned = cleanLookupLabel(receiptLabel);
   if (!cleaned) return false;
 
@@ -637,18 +736,28 @@ export function isPlausibleSamsClubMatch(
   receiptLabel: string | undefined,
   candidateName: string | undefined,
 ): boolean {
-  const expandedReceipt = normalizeComparisonText(expandSamsReceiptLabel(receiptLabel));
+  const expandedReceipt = normalizeComparisonText(
+    expandSamsReceiptLabel(receiptLabel),
+  );
   const normalizedCandidate = normalizeComparisonText(candidateName);
 
   if (!expandedReceipt || !normalizedCandidate) return false;
 
-  const receiptTokens = expandedReceipt.split(" ").filter((token) => token.length >= 3);
+  const receiptTokens = expandedReceipt.split(" ").filter((token) =>
+    token.length >= 3
+  );
   if (!receiptTokens.length) return false;
 
-  const overlap = receiptTokens.filter((token) => normalizedCandidate.includes(token));
+  const overlap = receiptTokens.filter((token) =>
+    normalizedCandidate.includes(token)
+  );
   const overlapRatio = overlap.length / receiptTokens.length;
-  const distinctiveReceiptTokens = receiptTokens.filter((token) => !SAM_SEARCH_NOISE_TOKENS.has(token));
-  const distinctiveOverlap = distinctiveReceiptTokens.filter((token) => normalizedCandidate.includes(token));
+  const distinctiveReceiptTokens = receiptTokens.filter((token) =>
+    !SAM_SEARCH_NOISE_TOKENS.has(token)
+  );
+  const distinctiveOverlap = distinctiveReceiptTokens.filter((token) =>
+    normalizedCandidate.includes(token)
+  );
 
   if (!distinctiveOverlap.length) return false;
 
@@ -657,7 +766,7 @@ export function isPlausibleSamsClubMatch(
     (distinctiveReceiptTokens.length === 1 && distinctiveOverlap.length === 1);
 }
 
-async function loadVerifiedLookups(
+async function loadCanonicalLookups(
   serviceClient: any,
   merchant: ReceiptMerchant,
   itemNumbers: string[],
@@ -677,6 +786,77 @@ async function loadVerifiedLookups(
   return Array.isArray(data) ? data : [];
 }
 
+async function loadOwnedVerifiedLookups(
+  serviceClient: any,
+  userId: string | undefined,
+  merchant: ReceiptMerchant,
+  itemNumbers: string[],
+): Promise<VerifiedLookupRow[]> {
+  const normalizedUserId = String(userId || "").trim();
+  if (!normalizedUserId) return [];
+
+  const merchantScopes = merchant === "misc" ? ["any"] : [merchant, "any"];
+  const { data, error } = await serviceClient
+    .from("product_lookup_user_overrides")
+    .select("merchant, item_number, product_name")
+    .eq("user_id", normalizedUserId)
+    .in("merchant", merchantScopes)
+    .in("normalized_item_number", itemNumbers);
+
+  if (error) {
+    console.error("Failed to load owned verified product lookup rows", error);
+    return [];
+  }
+
+  return Array.isArray(data) ? data : [];
+}
+
+export function chooseVerifiedLookupRows(
+  canonicalRows: VerifiedLookupRow[],
+  ownedRows: VerifiedLookupRow[],
+  merchant: ReceiptMerchant,
+): Map<string, string> {
+  const selected = new Map<string, { productName: string; rank: number }>();
+  const normalizedMerchant = String(merchant || "").trim().toLowerCase();
+
+  const considerRows = (
+    rows: VerifiedLookupRow[],
+    ownerRank: number,
+  ) => {
+    for (const row of rows) {
+      const itemNumber = normalizeLookupKey(row?.item_number);
+      const productName = cleanLookupLabel(row?.product_name);
+      const rowMerchant = String(row?.merchant || "any").trim().toLowerCase();
+      if (
+        !itemNumber ||
+        !productName ||
+        (rowMerchant !== normalizedMerchant && rowMerchant !== "any")
+      ) {
+        continue;
+      }
+
+      const merchantRank = rowMerchant === normalizedMerchant ? 2 : 1;
+      const rank = ownerRank + merchantRank;
+      const current = selected.get(itemNumber);
+      if (!current || rank > current.rank) {
+        selected.set(itemNumber, { productName, rank });
+      }
+    }
+  };
+
+  // User-owned corrections take precedence over canonical seeds, while exact
+  // merchant matches take precedence over the "any" fallback within a scope.
+  considerRows(canonicalRows, 0);
+  considerRows(ownedRows, 10);
+
+  return new Map(
+    [...selected.entries()].map(([itemNumber, value]) => [
+      itemNumber,
+      value.productName,
+    ]),
+  );
+}
+
 async function loadCacheLookups(
   serviceClient: any,
   merchant: ReceiptMerchant,
@@ -686,7 +866,9 @@ async function loadCacheLookups(
 
   const { data, error } = await serviceClient
     .from("product_lookup_cache")
-    .select("sku, normalized_sku, clean_name, source_url, brand, category, last_checked_at")
+    .select(
+      "sku, normalized_sku, clean_name, source_url, brand, category, last_checked_at",
+    )
     .in("normalized_sku", itemNumbers);
 
   if (error) {
@@ -705,14 +887,23 @@ async function enrichSamsClubNames(
 
   for (const item of items) {
     try {
-      const resolution = await searchSamsClubByItemNumber(item.itemNumber, item.receiptLabel);
+      const resolution = await searchSamsClubByItemNumber(
+        item.itemNumber,
+        item.receiptLabel,
+      );
       if (!resolution?.product_name) continue;
-      if (item.receiptLabel && !isPlausibleSamsClubMatch(item.receiptLabel, resolution.product_name)) continue;
+      if (
+        item.receiptLabel &&
+        !isPlausibleSamsClubMatch(item.receiptLabel, resolution.product_name)
+      ) continue;
 
       results.set(item.itemNumber, resolution);
       await upsertLookupCache(serviceClient, item.itemNumber, resolution);
     } catch (error) {
-      console.warn("Sam's Club search enrichment failed", { itemNumber: item.itemNumber, error });
+      console.warn("Sam's Club search enrichment failed", {
+        itemNumber: item.itemNumber,
+        error,
+      });
     }
   }
 
@@ -723,36 +914,60 @@ async function searchSamsClubByItemNumber(
   itemNumber: string,
   receiptLabel?: string,
 ): Promise<SearchResolution | null> {
-  const directResolution = await searchSamsClubDirectly(itemNumber, receiptLabel);
+  const directResolution = await searchSamsClubDirectly(
+    itemNumber,
+    receiptLabel,
+  );
   if (directResolution?.product_name) {
-    return refineSamsClubResolutionWithProductPage(directResolution, receiptLabel);
+    return refineSamsClubResolutionWithProductPage(
+      directResolution,
+      receiptLabel,
+    );
   }
 
-  const adsCatalogResolution = await searchSamsClubByAdvertisingCatalog(itemNumber, receiptLabel);
+  const adsCatalogResolution = await searchSamsClubByAdvertisingCatalog(
+    itemNumber,
+    receiptLabel,
+  );
   if (adsCatalogResolution?.product_name) {
-    return refineSamsClubResolutionWithProductPage(adsCatalogResolution, receiptLabel);
+    return refineSamsClubResolutionWithProductPage(
+      adsCatalogResolution,
+      receiptLabel,
+    );
   }
 
   if (!isSearchableSamsClubReceiptLabel(receiptLabel)) return null;
 
-  const serpApiResolution = await searchSamsClubBySerpApi(itemNumber, receiptLabel);
+  const serpApiResolution = await searchSamsClubBySerpApi(
+    itemNumber,
+    receiptLabel,
+  );
   if (serpApiResolution?.product_name) {
-    return refineSamsClubResolutionWithProductPage(serpApiResolution, receiptLabel);
+    return refineSamsClubResolutionWithProductPage(
+      serpApiResolution,
+      receiptLabel,
+    );
   }
 
   const queries = buildSamsClubSearchQueries(itemNumber, receiptLabel);
 
   for (const query of queries) {
-    const response = await fetchWithTimeout(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; BathhouseCategorizer/1.0)",
+    const response = await fetchWithTimeout(
+      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; BathhouseCategorizer/1.0)",
+        },
       },
-    }, 10000);
+      10000,
+    );
 
     if (!response.ok) continue;
     const html = await response.text();
     const resolution = extractSamsClubSearchResult(html);
-    if (resolution?.product_name) return refineSamsClubResolutionWithProductPage(resolution, receiptLabel);
+    if (resolution?.product_name) {
+      return refineSamsClubResolutionWithProductPage(resolution, receiptLabel);
+    }
   }
 
   return null;
@@ -766,18 +981,28 @@ async function searchSamsClubDirectly(
   if (!normalizedItemNumber) return null;
 
   try {
-    const url = `https://www.samsclub.com/s/${encodeURIComponent(normalizedItemNumber)}`;
+    const url = `https://www.samsclub.com/s/${
+      encodeURIComponent(normalizedItemNumber)
+    }`;
     const response = await fetchWithTimeout(url, {
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; BathhouseCategorizer/1.0)",
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        Accept:
+          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       },
     }, 10000);
 
     if (!response.ok) return null;
-    return extractSamsClubDirectSearchResolution(await response.text(), normalizedItemNumber, receiptLabel);
+    return extractSamsClubDirectSearchResolution(
+      await response.text(),
+      normalizedItemNumber,
+      receiptLabel,
+    );
   } catch (error) {
-    console.warn("Sam's Club direct item lookup failed", { itemNumber: normalizedItemNumber, error });
+    console.warn("Sam's Club direct item lookup failed", {
+      itemNumber: normalizedItemNumber,
+      error,
+    });
     return null;
   }
 }
@@ -789,13 +1014,23 @@ async function searchSamsClubByAdvertisingCatalog(
   const config = getSamsAdsCatalogConfig();
   if (!config) return null;
 
-  const itemIdResolution = await invokeSamsAdsCatalogSearch(config, { searchItemIds: [itemNumber] }, itemNumber, receiptLabel);
+  const itemIdResolution = await invokeSamsAdsCatalogSearch(
+    config,
+    { searchItemIds: [itemNumber] },
+    itemNumber,
+    receiptLabel,
+  );
   if (itemIdResolution?.product_name) return itemIdResolution;
 
   const searchText = expandSamsReceiptLabel(receiptLabel);
   if (!searchText) return null;
 
-  return invokeSamsAdsCatalogSearch(config, { searchText }, itemNumber, receiptLabel);
+  return invokeSamsAdsCatalogSearch(
+    config,
+    { searchText },
+    itemNumber,
+    receiptLabel,
+  );
 }
 
 async function invokeSamsAdsCatalogSearch(
@@ -816,9 +1051,16 @@ async function invokeSamsAdsCatalogSearch(
 
     if (!response.ok) return null;
     const payload = await response.json().catch(() => null);
-    return extractSamsClubCatalogSearchResolution(payload, itemNumber, receiptLabel);
+    return extractSamsClubCatalogSearchResolution(
+      payload,
+      itemNumber,
+      receiptLabel,
+    );
   } catch (error) {
-    console.warn("Sam's Club advertising catalog lookup failed", { itemNumber, error });
+    console.warn("Sam's Club advertising catalog lookup failed", {
+      itemNumber,
+      error,
+    });
     return null;
   }
 }
@@ -833,7 +1075,9 @@ function buildSamsAdsCatalogHeaders(config: SamsAdsCatalogConfig): HeadersInit {
 
   if (config.consumerId) headers["wm_consumer.id"] = config.consumerId;
   if (config.keyVersion) headers["wm_sec.key_version"] = config.keyVersion;
-  if (config.authSignature) headers["wm_sec.auth_signature"] = config.authSignature;
+  if (config.authSignature) {
+    headers["wm_sec.auth_signature"] = config.authSignature;
+  }
 
   return headers;
 }
@@ -855,7 +1099,9 @@ async function refineSamsClubResolutionWithProductPage(
     if (!response.ok) return resolution;
     const productName = extractSamsClubProductPageName(await response.text());
     if (!productName) return resolution;
-    if (receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, productName)) return resolution;
+    if (receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, productName)) {
+      return resolution;
+    }
 
     return {
       ...resolution,
@@ -885,24 +1131,34 @@ async function searchSamsClubBySerpApi(
       if (!response.ok) continue;
 
       const payload = await response.json().catch(() => null);
-      const shoppingResults = Array.isArray(payload?.shopping_results) ? payload.shopping_results : [];
-      const organicResults = Array.isArray(payload?.organic_results) ? payload.organic_results : [];
+      const shoppingResults = Array.isArray(payload?.shopping_results)
+        ? payload.shopping_results
+        : [];
+      const organicResults = Array.isArray(payload?.organic_results)
+        ? payload.organic_results
+        : [];
       const entries = [...shoppingResults, ...organicResults];
 
       for (const entry of entries) {
         const title = cleanLookupLabel(entry?.title);
-        const sourceUrl = normalizeSearchResultUrl(String(entry?.link || entry?.product_link || ""));
-        const sourceName = cleanLookupLabel([
-          entry?.source,
-          entry?.store,
-          entry?.merchant,
-          entry?.seller,
-          entry?.domain,
-          entry?.displayed_link,
-        ].filter(Boolean).join(" "));
+        const sourceUrl = normalizeSearchResultUrl(
+          String(entry?.link || entry?.product_link || ""),
+        );
+        const sourceName = cleanLookupLabel(
+          [
+            entry?.source,
+            entry?.store,
+            entry?.merchant,
+            entry?.seller,
+            entry?.domain,
+            entry?.displayed_link,
+          ].filter(Boolean).join(" "),
+        );
         if (!title) continue;
         if (!isSamsClubSearchSource(sourceName, title, sourceUrl)) continue;
-        if (receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, title)) continue;
+        if (receiptLabel && !isPlausibleSamsClubMatch(receiptLabel, title)) {
+          continue;
+        }
 
         return {
           product_name: title,
@@ -919,7 +1175,10 @@ async function searchSamsClubBySerpApi(
   }
 }
 
-function buildSamsClubSerpApiQueries(itemNumber: string, receiptLabel?: string): string[] {
+function buildSamsClubSerpApiQueries(
+  itemNumber: string,
+  receiptLabel?: string,
+): string[] {
   const expandedLabel = expandSamsReceiptLabel(receiptLabel);
 
   return [
@@ -929,7 +1188,10 @@ function buildSamsClubSerpApiQueries(itemNumber: string, receiptLabel?: string):
   ].filter(Boolean);
 }
 
-function buildSamsClubSearchQueries(itemNumber: string, receiptLabel?: string): string[] {
+function buildSamsClubSearchQueries(
+  itemNumber: string,
+  receiptLabel?: string,
+): string[] {
   const expandedLabel = expandSamsReceiptLabel(receiptLabel);
 
   return [
@@ -959,7 +1221,10 @@ async function upsertLookupCache(
     }, { onConflict: "sku" });
 
   if (error) {
-    console.warn("Failed to upsert product lookup cache", { itemNumber, error });
+    console.warn("Failed to upsert product lookup cache", {
+      itemNumber,
+      error,
+    });
   }
 }
 
@@ -974,7 +1239,7 @@ function cleanLookupLabel(value: unknown): string {
 function decodeHtml(value: string): string {
   return String(value || "")
     .replace(/&amp;/g, "&")
-    .replace(/&quot;/g, "\"")
+    .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&#x27;/gi, "'")
     .replace(/&lt;/g, "<")
@@ -982,7 +1247,8 @@ function decodeHtml(value: string): string {
 }
 
 function stripHtml(value: string): string {
-  return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return String(value || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
+    .trim();
 }
 
 function normalizeSearchResultUrl(value: string): string {
@@ -1027,7 +1293,11 @@ function extractItemNumberFromText(value: string): string {
   return "";
 }
 
-export function isSamsClubSearchSource(sourceName: string, title: string, sourceUrl: string): boolean {
+export function isSamsClubSearchSource(
+  sourceName: string,
+  title: string,
+  sourceUrl: string,
+): boolean {
   const combinedSource = cleanLookupLabel(sourceName);
   const combinedTitle = cleanLookupLabel(title);
 
