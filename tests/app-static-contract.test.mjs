@@ -68,6 +68,12 @@ test("export contains inventory inputs and an honest COGS rollforward", () => {
   assert.match(appJs, /line 36[\s\S]*raw-material and resale inputs/i);
   assert.match(appJs, /app raw-material purchases are on line 36/i);
   assert.match(appJs, /not filing-ready/i);
+  assert.ok(
+    appJs.includes(
+      'ws[`D${line42Row}`] = { t: "n", f: `IF(OR(D${line40Row}="",D${line41Row}=""),"",D${line40Row}-D${line41Row})`',
+    ),
+    "COGS must remain blank until total costs and ending inventory are present",
+  );
 });
 
 test("Excel exports preserve date-only calendar days across timezones", () => {
@@ -281,6 +287,14 @@ test("Amazon reconciliation makes staged purchases explicit to manual and automa
   assert.match(appJs, /Review-visible; accounting-excluded/);
   assert.match(appJs, /buildExportRows[\s\S]*item\.AccountingExcluded === true\) return/);
   assert.match(indexHtml, /unreconciled_source/);
+
+  const categorizeSection = sourceSection(
+    appJs,
+    "async function categorize(name)",
+    "const SplitState =",
+  );
+  assert.match(categorizeSection, /Api\.updateTransaction\(item\.id/);
+  assert.doesNotMatch(categorizeSection, /AccountingExcluded/);
 });
 
 test("bank-side Amazon receipt evidence remains visible but never verifies item lines", () => {
@@ -289,7 +303,7 @@ test("bank-side Amazon receipt evidence remains visible but never verifies item 
     appJs,
     /hiddenReason\.startsWith\("amazon_business_receipt_evidence:"\)/,
   );
-  assert.match(appJs, /Bank receipts not linked to Amazon items/);
+  assert.match(appJs, /Preserved bank receipt evidence/);
   assert.match(appJs, /they do not verify any Amazon item/i);
   assert.match(appJs, /buildUnlinkedSourceReceiptRows/);
   assert.match(appJs, /"Unlinked Receipts"/);
@@ -399,7 +413,7 @@ test("reports use period-only indexes while queue status remains Review-only", (
   assert.match(exportSection, /function confirmExportExcel[\s\S]*getReportIndexes\(\)\.filter/);
   assert.match(qaSection, /getReportIndexes\(\)\.forEach/);
   assert.doesNotMatch(queueFilterSection, /updateTotals\(/);
-  assert.match(appJs, /Review queue filters do not change reports/);
+  assert.match(appJs, /Reports use the selected period only/);
 });
 
 test("receipt capture is inline and manual attachment names and binds its target", () => {
@@ -437,9 +451,17 @@ test("the iPhone shell exposes direct receipt, report-scope, and bottom-navigati
   assert.match(indexHtml, /viewport-fit=cover/);
   assert.match(indexHtml, /class="appTabs mobileBottomNav"/);
   assert.match(indexHtml, /id="pendingReceiptInlineContent"/);
+  assert.match(indexHtml, /id="pendingReceiptCapturePanel"[^>]+hidden/);
   assert.match(indexHtml, /id="pendingReceiptFile"[^>]+capture="environment"/);
   assert.match(indexHtml, /id="pendingReceiptList"/);
+  assert.match(indexHtml, /id="pendingReceiptInboxHeading"/);
   assert.match(indexHtml, /id="reportScopeSummary"/);
+  assert.match(indexHtml, /id="lineItemsSection"[^>]+hidden/);
+  assert.match(indexHtml, /id="reviewQueueDisclosure"/);
+  assert.match(indexHtml, /id="reviewQueueSummaryCompact"/);
+  assert.match(indexHtml, /id="progressDetail"/);
+  assert.match(indexHtml, /id="reviewFiltersBtn"[^>]+openReviewFiltersModal\(\)/);
+  assert.match(indexHtml, /class="compatibilityControls"[^>]+aria-hidden="true"[^>]+inert/);
   assert.match(
     appJs,
     /if\(requested === "receipts"\)\{[\s\S]*pendingReceiptDate[\s\S]*getTodayInputDate\(\)/,
@@ -480,11 +502,14 @@ test("scope summaries preserve nested controls and secondary queue states stay d
   assert.match(dashboardSection, /<details class="queueStatusDetails"/);
   assert.match(dashboardSection, /<summary class="queueStatusSummary">More queue statuses<\/summary>/);
   assert.match(dashboardSection, /secondaryFilterIsActive \? " open" : ""/);
-  assert.match(dashboardSection, /inventoryCogsCallout/);
-  assert.match(dashboardSection, /sourceAccountingHoldCallout/);
+  assert.match(dashboardSection, /reviewQueueSummaryCompact/);
+  assert.match(dashboardSection, /disclosureWasOpen/);
+  assert.match(dashboardSection, /activeTransactionTypeFilter !== "all"/);
+  assert.doesNotMatch(dashboardSection, /inventoryCogsCallout/);
+  assert.doesNotMatch(dashboardSection, /sourceAccountingHoldCallout/);
 });
 
-test("reloads refresh scope, drill-downs stay ID-bound, and progress counts actual categories", () => {
+test("reloads refresh scope, drill-downs stay ID-bound, and progress stays concise", () => {
   const loadSection = sourceSection(
     appJs,
     "async function loadTransactions(options = {})",
@@ -523,10 +548,163 @@ test("reloads refresh scope, drill-downs stay ID-bound, and progress counts actu
     "function updateReviewDashboard()",
   );
   assert.match(progressSection, /item\.Splits\.every/);
-  assert.match(progressSection, /rows\.filter\(isTransactionFullyCategorized\)\.length/);
-  assert.match(progressSection, /fully categorized/);
+  assert.match(progressSection, /category !== "Needs Review"/);
+  assert.match(progressSection, /const attention = Math\.max\(0, total - ready\)/);
+  assert.match(progressSection, /Math\.round\(\(ready \/ total\) \* 100\)/);
+  assert.match(progressSection, /ready to export • \$\{attention\} need attention/);
+  assert.doesNotMatch(progressSection, /fully categorized/);
   assert.doesNotMatch(
     progressSection,
     /total - \(summary\.counts\.unprocessed \|\| 0\)/,
   );
+});
+
+test("Review filters apply period and queue status together while reports remain period-only", () => {
+  const reviewFilterSection = sourceSection(
+    appJs,
+    "function openReviewFiltersModal()",
+    "function applyDateFilterFromModal()",
+  );
+  assert.match(reviewFilterSection, /modalTitle\.innerText = "Review Filters"/);
+  assert.match(reviewFilterSection, /id="modalReviewYearFilter"/);
+  assert.match(reviewFilterSection, /id="modalReviewStartDateFilter"/);
+  assert.match(reviewFilterSection, /id="modalReviewEndDateFilter"/);
+  assert.match(reviewFilterSection, /id="modalReviewTransactionFilter"/);
+  assert.match(reviewFilterSection, /clearReviewFiltersFromModal\(\)/);
+  assert.match(reviewFilterSection, /activeYearFilter = yearValue \|\| null/);
+  assert.match(reviewFilterSection, /activeStartDateFilter = startValue \|\| null/);
+  assert.match(reviewFilterSection, /activeEndDateFilter = endValue \|\| null/);
+  assert.match(reviewFilterSection, /activeTransactionTypeFilter = statusValue/);
+  assert.match(
+    reviewFilterSection,
+    /updateTotals\(\);\s*updateProgress\(\);\s*showCard\(\);\s*updateDateFilterSummary\(\);/,
+  );
+  assert.match(reviewFilterSection, /function clearReviewFiltersFromModal\(\)\{[\s\S]*clearDateFilter\(\)/);
+
+  const reportPeriodSection = sourceSection(
+    appJs,
+    "function applyDateFilterFromModal()",
+    "function getTransactionTypeFilterLabel",
+  );
+  assert.match(reportPeriodSection, /startVal && endVal && startVal > endVal/);
+  assert.match(reportPeriodSection, /Start date must be on or before end date/);
+
+  const reportIndexesSection = sourceSection(
+    appJs,
+    "function getReportIndexes()",
+    "function getVisibleIndexes(options = {})",
+  );
+  assert.match(reportIndexesSection, /isTransactionInActivePeriod/);
+  assert.doesNotMatch(reportIndexesSection, /activeTransactionTypeFilter/);
+});
+
+test("each purchase presents one next task and keeps secondary actions discoverable", () => {
+  const actionSection = sourceSection(
+    appJs,
+    "function getPrimaryReviewTask(item, readiness, receiptBusy)",
+    "function generateCategoryButtons()",
+  );
+  const draftPosition = actionSection.indexOf('readiness.state === "draft_split"');
+  const categoryPosition = actionSection.indexOf("!isTransactionFullyCategorized(item)");
+  const missingReceiptPosition = actionSection.indexOf("&& !item.receipt_url");
+  const unverifiedPosition = actionSection.indexOf("&& !item.receipt_verified");
+  const readyPosition = actionSection.indexOf('readiness.state === "export_ready"');
+  const stagedPosition = actionSection.indexOf("item.AccountingExcluded === true", readyPosition);
+  assert.ok(draftPosition >= 0 && draftPosition < categoryPosition);
+  assert.ok(categoryPosition < missingReceiptPosition);
+  assert.ok(missingReceiptPosition < unverifiedPosition);
+  assert.ok(unverifiedPosition < readyPosition);
+  assert.ok(readyPosition < stagedPosition);
+
+  assert.match(
+    actionSection,
+    /function renderCategories\(item = data\[currentIndex\] \|\| \{\}, readiness = getReadinessAssessment\(item\)\)/,
+  );
+  assert.match(actionSection, /<summary>Other purchase actions<\/summary>/);
+  assert.match(actionSection, /item\.AccountingExcluded === true \? ""/);
+  assert.match(actionSection, /isManuallyDeletableTransaction\(item\)/);
+  assert.match(actionSection, /openCategoryModal\(\)/);
+  assert.match(actionSection, /openSplitModal\(\)/);
+  assert.match(actionSection, /askAI\(\)/);
+  assert.match(actionSection, /viewReceipt\(\)/);
+  assert.match(actionSection, /setReceiptVerification\(/);
+  assert.match(actionSection, /removeReceipt\(\)/);
+  assert.match(actionSection, /deleteTransaction\(\)/);
+  assert.match(actionSection, /goBack\(\)/);
+  assert.match(actionSection, /goNext\(\)/);
+  assert.equal((actionSection.match(/id="receiptUploadInput"/g) || []).length, 1);
+});
+
+test("the current purchase keeps facts compact and only reveals real split lines", () => {
+  const showCardSection = sourceSection(
+    appJs,
+    "function showCard()",
+    "/* Totals */",
+  );
+  assert.match(showCardSection, /const lineItemsSection = document\.getElementById\("lineItemsSection"\)/);
+  assert.match(showCardSection, /lineItemsSection\.hidden = true/);
+  assert.match(showCardSection, /lineItemsSection\.hidden = !hasSplitLines/);
+  assert.match(showCardSection, /<summary>Why this needs attention<\/summary>/);
+  assert.match(showCardSection, /Reconciliation hold/);
+  assert.match(showCardSection, /Inventory \/ later COGS — not current expense/);
+  assert.match(showCardSection, /Current expense/);
+  assert.match(showCardSection, /Mixed treatment/);
+  assert.match(showCardSection, /Needs tax review/);
+  assert.doesNotMatch(showCardSection, /Book year \$\{taxYear\}/);
+  assert.match(showCardSection, /renderCategories\(item, readiness\)/);
+});
+
+test("native disclosures do not trigger card swipes and export keeps provisional COGS honest", () => {
+  const swipeSection = sourceSection(
+    appJs,
+    "function shouldIgnoreSwipeStart(event)",
+    'transactionReviewPanel.addEventListener("touchstart"',
+  );
+  assert.match(swipeSection, /textarea, summary, a/);
+
+  const preflightSection = sourceSection(
+    appJs,
+    "function exportExcel()",
+    "function confirmExportExcel(mode = \"scope\")",
+  );
+  assert.match(preflightSection, /Inventory is not a current expense/);
+  assert.match(preflightSection, /provisional COGS/);
+  assert.match(preflightSection, /beginning inventory/);
+  assert.match(preflightSection, /ending inventory/);
+});
+
+test("receipt capture and evidence stay compact until the user opens them", () => {
+  const pendingListSection = sourceSection(
+    appJs,
+    "async function renderPendingReceiptList()",
+    "function openPendingReceiptEdit",
+  );
+  assert.match(pendingListSection, /pendingReceiptInboxHeading/);
+  assert.match(pendingListSection, /<details\s+class="pendingReceiptItem namedDisclosure receiptRowDisclosure"/);
+  assert.match(pendingListSection, /<span class="disclosureMeta">Actions<\/span>/);
+
+  const captureSection = sourceSection(
+    appJs,
+    "function updatePendingReceiptFileStatus()",
+    "function setPendingReceiptSaving",
+  );
+  assert.match(captureSection, /pendingReceiptCapturePanel/);
+  assert.match(captureSection, /capturePanel\.hidden = !file/);
+
+  const cancelEditSection = sourceSection(
+    appJs,
+    "function cancelPendingReceiptEdit(pendingReceiptId)",
+    "function setPendingReceiptEditSaving",
+  );
+  assert.match(cancelEditSection, /item\.dataset\.originalMerchant/);
+  assert.match(cancelEditSection, /item\.dataset\.originalDate/);
+  assert.match(cancelEditSection, /item\.dataset\.originalAmount/);
+
+  const evidenceSection = sourceSection(
+    appJs,
+    "function renderUnlinkedSourceReceiptEvidence()",
+    "async function viewUnlinkedSourceReceipt",
+  );
+  assert.match(evidenceSection, /<details class="namedDisclosure unlinkedSourceReceiptDisclosure">/);
+  assert.match(evidenceSection, /Preserved bank receipt evidence/);
 });

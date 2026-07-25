@@ -1608,8 +1608,9 @@ padding: 8px;
 }
 
 .modalClose {
-background:#c62828;
-color:white;
+background:#e5e7eb;
+color:#111827;
+border:1px solid #d1d5db;
 margin: 0 10px 10px;
 width: calc(100% - 20px);
 }
@@ -2595,5 +2596,923 @@ margin-top:8px;
     animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .01ms !important;
+  }
+}
+
+/* Minimal iPhone-first application shell */
+.appShell {
+  width: min(100%, 820px);
+}
+
+.authenticatedHeader {
+  min-height: 46px;
+  margin-bottom: 8px;
+  padding: 6px 9px;
+  border-radius: 13px;
+  box-shadow: 0 3px 12px rgba(23, 32, 51, .05);
+}
+
+.authenticatedHeader h1 {
+  font-size: 1rem;
+}
+
+.compactBrandMark {
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.mainColumn {
+  gap: 8px;
+}
+
+.minimalWorkbar {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  margin-bottom: 0;
+  padding: 6px 7px 6px 10px;
+  border-radius: 14px;
+  box-shadow: 0 3px 12px rgba(23, 32, 51, .05);
+}
+
+.workbarPosition {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.minimalWorkbar .positionIndicator {
+  display: inline-flex;
+  min-height: 28px;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.minimalWorkbar .positionIndicator:empty {
+  display: none;
+}
+
+.minimalWorkbar .reviewScopeSummary {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: #344054;
+  font-size: 12px;
+  font-weight: 750;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workbarActions {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 5px;
+}
+
+.workbarButton {
+  min-width: 60px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  color: #344054;
+  font-size: 12px;
+}
+
+.workbarButton.filterButton {
+  border-color: var(--brand);
+  background: var(--brand);
+  color: #fff;
+}
+
+.compatibilityControls {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip: rect(0 0 0 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.minimalTransactionCard {
+  margin-bottom: 0;
+  padding: 12px;
+  border-radius: 14px;
+  box-shadow: 0 4px 16px rgba(23, 32, 51, .06);
+}
+
+.minimalTransactionCard .transactionHeaderSection {
+  gap: 6px;
+}
+
+.minimalTransactionCard #cardTitle {
+  margin: 0;
+  font-size: clamp(1.05rem, 4.5vw, 1.35rem);
+}
+
+.minimalTransactionCard #categoryButtons {
+  margin-top: 10px;
+}
+
+.lineItemsSection {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.namedDisclosure {
+  display: block;
+  overflow: hidden;
+}
+
+.namedDisclosure > summary,
+.nestedDisclosure > summary {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.25;
+  list-style: none;
+}
+
+.namedDisclosure > summary::-webkit-details-marker,
+.nestedDisclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.namedDisclosure > summary::after,
+.nestedDisclosure > summary::after {
+  content: "›";
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  color: #667085;
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1;
+  transform: rotate(0deg);
+  transition: transform .16s ease;
+}
+
+.namedDisclosure[open] > summary::after,
+.nestedDisclosure[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.namedDisclosure > summary:focus-visible,
+.nestedDisclosure > summary:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+
+.disclosureMeta {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.disclosureBody {
+  padding: 4px 0 10px;
+}
+
+.disclosureBody > :last-child {
+  margin-bottom: 0;
+}
+
+.reviewQueueDisclosure {
+  margin-bottom: 0;
+  padding: 5px 12px;
+  box-shadow: none;
+}
+
+.reviewQueueDisclosure > summary {
+  min-height: 46px;
+}
+
+.reviewQueueBody {
+  display: grid;
+  gap: 8px;
+  padding: 2px 0 7px;
+}
+
+.progressDetail {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-alt);
+}
+
+.progressDetail > summary {
+  min-height: 44px;
+  padding: 5px 9px;
+  font-size: 12px;
+}
+
+.progressDetail .reviewProgress {
+  margin: 0;
+  padding: 0 9px 10px;
+}
+
+.progressDetail .progress-bar-container {
+  height: 8px;
+  margin-bottom: 5px;
+}
+
+.reviewQueueDisclosure .compactQueueSummary {
+  margin: 0;
+  padding: 9px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.minimalPageHeader {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  padding: 2px;
+}
+
+.minimalPageHeader h2 {
+  margin: 2px 0 0;
+  font-size: clamp(1.3rem, 5vw, 1.65rem);
+  letter-spacing: -.025em;
+}
+
+.primaryCompactButton,
+.reportHeader .reportScopeEditBtn {
+  min-height: 44px;
+  padding: 9px 13px;
+  border-radius: 10px;
+  background: var(--brand);
+  color: #fff;
+  font-size: 13px;
+}
+
+.minimalReceiptLayout {
+  display: grid;
+  grid-template-columns: minmax(250px, .8fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.minimalReceiptLayout > .panel {
+  min-width: 0;
+  margin-bottom: 0;
+  padding: 12px;
+  box-shadow: 0 3px 12px rgba(23, 32, 51, .05);
+}
+
+.compactSectionHeading {
+  display: flex;
+  min-height: 32px;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.compactSectionHeading h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+#pendingReceiptFileStatus {
+  min-width: 0;
+  max-width: 58%;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receiptOptionalDetails {
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-alt);
+}
+
+.receiptOptionalDetails .disclosureBody {
+  padding-bottom: 10px;
+}
+
+.pendingReceiptGrid .fullWidthField {
+  grid-column: 1 / -1;
+}
+
+.saveReceiptButton {
+  width: 100%;
+  background: #5b21b6;
+}
+
+.minimalReceiptLayout .pendingReceiptInbox {
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.receiptRowDisclosure {
+  padding: 0 10px;
+}
+
+.receiptRowDisclosure > summary {
+  align-items: center;
+}
+
+.receiptRowDisclosure > summary .pendingReceiptMeta {
+  min-width: 0;
+}
+
+.receiptRowDisclosure > summary .pendingReceiptMeta strong,
+.receiptRowDisclosure > summary .pendingReceiptMeta span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.receiptRowDisclosure .pendingReceiptDisplay,
+.receiptRowDisclosure .pendingReceiptEditForm {
+  padding: 0 0 10px;
+}
+
+.receiptRowDisclosure .pendingReceiptActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pendingReceiptCreated {
+  color: var(--text-soft);
+}
+
+.receiptVerificationContext {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-alt);
+}
+
+.receiptVerificationContext strong,
+.receiptVerificationContext span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.unlinkedSourceReceiptPanel {
+  margin-top: 8px;
+  padding: 4px 12px;
+  box-shadow: none;
+}
+
+.unlinkedSourceReceiptDisclosure > summary {
+  color: #78350f;
+}
+
+.unlinkedSourceReceiptDisclosure .unlinkedSourceReceiptList {
+  margin-top: 8px;
+}
+
+.reportHeader {
+  align-items: flex-start;
+}
+
+.reportScopeSummary {
+  margin-top: 3px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.reportHeader .reportScopeEditBtn {
+  width: auto;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--brand);
+}
+
+.minimalReportsLayout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.flatTotalsSection {
+  margin: 0;
+  padding: 12px;
+  box-shadow: 0 3px 12px rgba(23, 32, 51, .05);
+}
+
+.flatTotalsSection .totalRow {
+  min-height: 44px;
+  align-items: center;
+  padding: 7px 2px;
+}
+
+.totalsTreatmentLabel.expense {
+  display: none;
+}
+
+.inventoryCogsDisclosure {
+  margin: 0;
+  padding: 4px 12px;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid var(--warning);
+  border-radius: 12px;
+  background: #fffbeb;
+  box-shadow: none;
+}
+
+.inventoryCogsDisclosure > summary {
+  color: #78350f;
+}
+
+.inventoryCogsDisclosure .disclosureBody {
+  padding: 0 0 10px;
+}
+
+.inventoryCogsDisclosure p {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.minimalReportsLayout > .reportActions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.minimalReportsLayout > .reportActions .exportBtn {
+  min-height: 44px;
+  margin: 0;
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.moreList {
+  display: grid;
+  gap: 7px;
+}
+
+.moreDisclosure {
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.moreDisclosure > summary {
+  min-height: 48px;
+}
+
+.moreDisclosure .disclosureBody {
+  padding: 2px 0 10px;
+}
+
+.moreDisclosure .disclosureBody > p:first-child {
+  margin-bottom: 10px;
+}
+
+.fullWidthButton {
+  width: 100%;
+  min-width: 0;
+}
+
+.moreDisclosure .sourceActions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 10px;
+}
+
+.moreDisclosure .sourceRangeFields {
+  margin-top: 10px;
+}
+
+.amazonDisclosure > summary {
+  color: #7c2d12;
+}
+
+.accountDisclosure .logoutBtn {
+  border: 1px solid #fecaca;
+  background: #fff;
+  color: #991b1b;
+}
+
+@media (max-width: 760px) {
+  body {
+    background: #f5f7fb;
+  }
+
+  .appShell {
+    padding-top: max(6px, env(safe-area-inset-top, 0px));
+    padding-right: max(8px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  .authenticatedHeader {
+    min-height: 42px;
+    margin-bottom: 6px;
+    padding: 5px 7px;
+  }
+
+  .authenticatedHeader .brandKicker {
+    display: none;
+  }
+
+  .compactBrandLockup {
+    gap: 7px;
+  }
+
+  .compactBrandMark {
+    width: 30px;
+    height: 30px;
+    flex-basis: 30px;
+  }
+
+  .minimalWorkbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    min-height: 54px;
+    padding-left: 9px;
+  }
+
+  .workbarPosition {
+    display: flex;
+  }
+
+  .minimalWorkbar .reviewScopeSummary {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 11px;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .workbarButton {
+    min-width: 56px;
+    padding-inline: 8px;
+  }
+
+  .minimalTransactionCard {
+    padding: 10px;
+  }
+
+  .reviewQueueDisclosure {
+    padding-inline: 10px;
+  }
+
+  .reviewQueueDisclosure .compactQueueSummary {
+    padding: 8px;
+  }
+
+  .minimalReceiptLayout {
+    grid-template-columns: 1fr;
+  }
+
+  .minimalReceiptLayout .pendingReceiptInbox {
+    padding-top: 12px;
+    padding-left: 12px;
+    border-top: 1px solid var(--border);
+    border-left: 1px solid var(--border);
+  }
+
+  .pendingReceiptGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .pendingReceiptGrid .fullWidthField {
+    grid-column: auto;
+  }
+
+  .receiptRowDisclosure .pendingReceiptActions {
+    grid-template-columns: 1fr;
+  }
+
+  .minimalReportsLayout,
+  .moreList {
+    gap: 7px;
+  }
+
+  .inventoryCogsDisclosure {
+    padding-inline: 10px;
+  }
+
+  .moreDisclosure {
+    padding-inline: 10px;
+  }
+
+  .moreDisclosure .sourceActions {
+    grid-template-columns: 1fr;
+  }
+
+  .moreDisclosure .sourceRangeFields {
+    grid-template-columns: 1fr;
+  }
+
+  .mobileBottomNav .appTab {
+    min-height: 54px;
+  }
+}
+
+@media (max-width: 390px) {
+  .minimalPageHeader {
+    min-height: 48px;
+  }
+
+  .minimalReportsLayout > .reportActions {
+    grid-template-columns: 1fr;
+  }
+
+  .disclosureMeta {
+    max-width: 42%;
+  }
+}
+
+/* Dynamically rendered Review workflow */
+.minimalReviewWorkflow {
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.compactReviewNav {
+  gap: 6px;
+}
+
+.compactReviewNav .navBtn {
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #eef2f7;
+  color: #344054;
+  font-size: 12px;
+}
+
+.primaryReviewTask {
+  gap: 5px;
+  margin: 0;
+  padding: 11px;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #eff6ff;
+}
+
+.primaryReviewTask > strong {
+  color: var(--brand-strong);
+  font-size: 15px;
+}
+
+.primaryReviewTask > p {
+  margin: 0 0 3px;
+  line-height: 1.4;
+}
+
+.primaryReviewTask .primaryTaskButton {
+  min-height: 46px;
+  margin: 2px 0 0;
+  border-radius: 10px;
+  background: var(--brand);
+  color: #fff;
+}
+
+.transactionActionDetails,
+.readinessDetails {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: #fff;
+}
+
+.transactionActionDetails > summary,
+.readinessDetails > summary {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  color: #344054;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 800;
+  list-style: none;
+}
+
+.transactionActionDetails > summary::-webkit-details-marker,
+.readinessDetails > summary::-webkit-details-marker {
+  display: none;
+}
+
+.transactionActionDetails > summary::after,
+.readinessDetails > summary::after {
+  content: "›";
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  color: #667085;
+  font-size: 21px;
+  font-weight: 500;
+  transform: rotate(0deg);
+  transition: transform .16s ease;
+}
+
+.transactionActionDetails[open] > summary::after,
+.readinessDetails[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.transactionActionDetails > summary:focus-visible,
+.readinessDetails > summary:focus-visible {
+  outline: 3px solid #2563eb;
+  outline-offset: -2px;
+  border-radius: 9px;
+}
+
+.secondaryPurchaseActions {
+  display: grid;
+  gap: 8px;
+  padding: 0 9px 9px;
+}
+
+.compactActionSection {
+  gap: 7px;
+  margin: 0;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-alt);
+}
+
+.compactActionSection.dangerZone,
+.compactActionSection.sourceManagedNotice {
+  margin-top: 0;
+}
+
+.compactActionSection .category-btn {
+  min-height: 44px;
+  margin: 0;
+  border-radius: 10px;
+}
+
+.compactActionSection .pillRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.compactActionSection .compactActionBtn {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 10px;
+  white-space: normal;
+}
+
+.readinessDetails {
+  margin-top: 8px;
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.readinessDetails > summary {
+  color: #78350f;
+}
+
+.readinessDetails .readinessReasons {
+  margin: 0;
+  padding: 0 10px 10px;
+  line-height: 1.45;
+}
+
+.bookYearWarning {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border: 1px solid #fcd34d;
+  border-radius: 9px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.reviewFiltersForm label {
+  display: grid;
+  gap: 5px;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.reviewFiltersIntro {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--panel-alt);
+}
+
+.reviewFilterActions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.reviewFilterActions .applyReviewFiltersButton {
+  background: #0f766e;
+  color: #fff;
+}
+
+.reviewFilterActions .resetReviewFiltersButton {
+  background: #fff;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+.reviewFiltersForm button {
+  min-height: 44px;
+}
+
+@media (max-width: 760px) {
+  .compactReviewNav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .primaryReviewTask {
+    padding: 10px;
+  }
+
+  .secondaryPurchaseActions {
+    grid-template-columns: 1fr;
+    padding-inline: 7px;
+    padding-bottom: 7px;
+  }
+
+  .compactActionSection .middleActions,
+  .compactActionSection .pillRow {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 360px) {
+  .minimalWorkbar {
+    grid-template-areas:
+      "position scope"
+      "actions actions";
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .workbarPosition {
+    grid-area: position;
+  }
+
+  .minimalWorkbar .reviewScopeSummary {
+    grid-area: scope;
+  }
+
+  .workbarActions {
+    grid-area: actions;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workbarButton {
+    width: 100%;
+  }
+
+  #pendingReceiptFileStatus {
+    max-width: 100%;
   }
 }

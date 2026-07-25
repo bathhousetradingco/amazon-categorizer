@@ -321,7 +321,7 @@ function initSwipeNavigation(){
     if(event.touches.length !== 1) return true;
 
     const target = event.target;
-    const interactiveTarget = target.closest("button, input, select, textarea, a, [role='button'], .lineItemCard");
+    const interactiveTarget = target.closest("button, input, select, textarea, summary, a, [role='button'], .lineItemCard");
     return !!interactiveTarget;
   }
 
@@ -673,22 +673,23 @@ function renderUnlinkedSourceReceiptEvidence(){
 
   panel.hidden = false;
   panel.innerHTML = `
-    <div class="panelHeading">
-      <div>
-        <span class="sectionLabel">Preserved source evidence</span>
-        <h2>Bank receipts not linked to Amazon items</h2>
+    <details class="namedDisclosure unlinkedSourceReceiptDisclosure">
+      <summary>
+        <span>Preserved bank receipt evidence</span>
+        <span class="disclosureMeta">${unlinkedSourceReceiptEvidence.length} to review</span>
+      </summary>
+      <div class="disclosureBody">
+        <p class="small">These receipts stay on hidden aggregate bank charges for reference. They do not verify any Amazon item; attach the correct support to the item-level purchase.</p>
+        <div class="unlinkedSourceReceiptList">
+          ${unlinkedSourceReceiptEvidence.map((row, index) => `
+            <button type="button" class="modalItem" onclick="viewUnlinkedSourceReceipt(${index})">
+              <strong>${escapeHtml(row.orderId ? `Amazon order ${row.orderId}` : row.merchant)}</strong><br>
+              <span class="small">${escapeHtml(String(row.date || "").slice(0, 10))} • ${Utils.money(row.amount)} • ${row.receipt_verified ? "verified on bank record only" : "unverified bank receipt"}</span>
+            </button>
+          `).join("")}
+        </div>
       </div>
-      <span class="readinessChip">${unlinkedSourceReceiptEvidence.length} review</span>
-    </div>
-    <p class="small">Amazon items remain visible and are categorized individually. These receipts are safely retained on hidden aggregate bank charges, but they do not verify any Amazon item and are not inherited into ready-only export. Open them for reference, then attach the appropriate support to the item-level records.</p>
-    <div class="unlinkedSourceReceiptList">
-      ${unlinkedSourceReceiptEvidence.map((row, index) => `
-        <button type="button" class="modalItem" onclick="viewUnlinkedSourceReceipt(${index})">
-          <strong>${escapeHtml(row.orderId ? `Amazon order ${row.orderId}` : row.merchant)}</strong><br>
-          <span class="small">${escapeHtml(String(row.date || "").slice(0, 10))} • ${Utils.money(row.amount)} • ${row.receipt_verified ? "verified on bank record only" : "unverified bank receipt"}</span>
-        </button>
-      `).join("")}
-    </div>
+    </details>
   `;
 }
 
@@ -2145,10 +2146,108 @@ function openDateFilterModal(){
   openModal();
 }
 
+function openReviewFiltersModal(){
+  const years = new Set();
+  data.forEach((item) => {
+    if(!item.Date) return;
+    const year = String(item.Date).slice(0, 4);
+    if(!isNaN(year)) years.add(year);
+  });
+  const sortedYears = Array.from(years).sort((left, right) => right - left);
+  const reviewStatuses = [
+    ["all", "All review statuses"],
+    ["uncategorized", "Uncategorized"],
+    ["categorized", "Categorized"],
+    ["draft_split", "Draft splits"],
+    ["needs_review", "Needs review"],
+    ["unreconciled_source", "Unreconciled Amazon items"],
+    ["export_ready", "Export ready"],
+    ["with_receipt", "With receipt"],
+    ["without_receipt", "Without receipt"],
+    ["receipt_unverified", "Attached but unverified"],
+  ];
+
+  modalTitle.innerText = "Review Filters";
+  modalContent.innerHTML = `
+    <div class="reviewFiltersForm" style="display:grid;gap:10px;padding:8px 0;">
+      <p class="small reviewFiltersIntro">These filters change Categorize. Reports use the selected period only.</p>
+      <label>Book year
+        <select id="modalReviewYearFilter">
+          <option value="">All years</option>
+          ${sortedYears.map((year) => `<option value="${year}" ${activeYearFilter === year ? "selected" : ""}>${year}</option>`).join("")}
+        </select>
+      </label>
+      <label>Start date
+        <input type="date" id="modalReviewStartDateFilter" value="${activeStartDateFilter || ""}">
+      </label>
+      <label>End date
+        <input type="date" id="modalReviewEndDateFilter" value="${activeEndDateFilter || ""}">
+      </label>
+      <label>Review status
+        <select id="modalReviewTransactionFilter">
+          ${reviewStatuses.map(([value, label]) => `
+            <option value="${value}" ${activeTransactionTypeFilter === value ? "selected" : ""}>${label}</option>
+          `).join("")}
+        </select>
+      </label>
+      <div class="reviewFilterActions">
+        <button class="touchButton applyReviewFiltersButton" onclick="applyReviewFiltersFromModal()">Apply filters</button>
+        <button class="touchButton resetReviewFiltersButton" onclick="clearReviewFiltersFromModal()">Reset filters</button>
+      </div>
+    </div>
+  `;
+  openModal();
+}
+
+function clearReviewFiltersFromModal(){
+  clearDateFilter();
+  closeModal();
+}
+
+function applyReviewFiltersFromModal(){
+  const yearValue = document.getElementById("modalReviewYearFilter")?.value || "";
+  const startValue = document.getElementById("modalReviewStartDateFilter")?.value || "";
+  const endValue = document.getElementById("modalReviewEndDateFilter")?.value || "";
+  const statusValue = document.getElementById("modalReviewTransactionFilter")?.value || "all";
+
+  if(startValue && endValue && startValue > endValue){
+    showToast("Start date must be on or before end date.");
+    return;
+  }
+
+  activeYearFilter = yearValue || null;
+  activeStartDateFilter = startValue || null;
+  activeEndDateFilter = endValue || null;
+  activeTransactionTypeFilter = statusValue;
+
+  const transactionTypeInput = document.getElementById("transactionFilter");
+  if(transactionTypeInput) transactionTypeInput.value = activeTransactionTypeFilter;
+  const clearButton = document.getElementById("clearDateBtn");
+  if(clearButton){
+    clearButton.style.display = (
+      activeYearFilter
+      || activeStartDateFilter
+      || activeEndDateFilter
+      || activeTransactionTypeFilter !== "all"
+    ) ? "block" : "none";
+  }
+
+  currentIndex = getVisibleIndexes()[0] ?? 0;
+  updateTotals();
+  updateProgress();
+  showCard();
+  updateDateFilterSummary();
+  closeModal();
+}
+
 function applyDateFilterFromModal(){
   const yearVal = document.getElementById("modalYearFilter")?.value || "";
   const startVal = document.getElementById("modalStartDateFilter")?.value || "";
   const endVal = document.getElementById("modalEndDateFilter")?.value || "";
+  if(startVal && endVal && startVal > endVal){
+    showToast("Start date must be on or before end date.");
+    return;
+  }
   applyYearFilter(yearVal);
   applyDateFilter(startVal, endVal);
   closeModal();
@@ -2178,9 +2277,7 @@ function getPeriodScopeLabel(){
 
 function getReviewScopeLabel(){
   const queueLabel = getTransactionTypeFilterLabel();
-  return queueLabel
-    ? `Queue: ${queueLabel}`
-    : "All queue statuses";
+  return queueLabel || "All statuses";
 }
 
 function setScopeSummaryText(container, text){
@@ -2209,8 +2306,19 @@ function updateScopeSummaries(){
     const reviewCount = getVisibleIndexes().length;
     setScopeSummaryText(
       reviewSummary,
-      `${getReviewScopeLabel()} • ${reviewCount} purchase${reviewCount === 1 ? "" : "s"} shown`,
+      `${getPeriodScopeLabel()} • ${getReviewScopeLabel()} • ${reviewCount} shown`,
     );
+    const filterButton = document.getElementById("reviewFiltersBtn");
+    const periodIsFiltered = Boolean(activeYearFilter || activeStartDateFilter || activeEndDateFilter);
+    const statusIsFiltered = activeTransactionTypeFilter !== "all";
+    const activeFilterCount = Number(periodIsFiltered) + Number(statusIsFiltered);
+    if(filterButton){
+      filterButton.innerText = activeFilterCount ? `Filters (${activeFilterCount})` : "Filters";
+      filterButton.setAttribute(
+        "aria-label",
+        activeFilterCount ? `Filters, ${activeFilterCount} active` : "Filters",
+      );
+    }
   }
   if(reportSummary){
     const reportIndexes = getReportIndexes();
@@ -2223,7 +2331,7 @@ function updateScopeSummaries(){
       : "";
     setScopeSummaryText(
       reportSummary,
-      `${getPeriodScopeLabel()} • ${accountingCount} accounting purchase${accountingCount === 1 ? "" : "s"}${holdSummary} • Review queue filters do not change reports`,
+      `${getPeriodScopeLabel()} • ${accountingCount} purchase${accountingCount === 1 ? "" : "s"}${holdSummary}`,
     );
   }
 }
@@ -2472,6 +2580,7 @@ function openPendingReceiptsModal(options = {}){
   const dateInput = document.getElementById("pendingReceiptDate");
   if(dateInput && !dateInput.value) dateInput.value = getTodayInputDate();
   setPendingReceiptSaving(false, statusMessage);
+  if(statusMessage) showToast(statusMessage);
   window.requestAnimationFrame(() => {
     inlineContent.scrollIntoView({ behavior: "smooth", block: "start" });
   });
@@ -2492,6 +2601,8 @@ function resetPendingReceiptCaptureForm(){
 function updatePendingReceiptFileStatus(){
   const file = document.getElementById("pendingReceiptFile")?.files?.[0];
   const status = document.getElementById("pendingReceiptFileStatus");
+  const capturePanel = document.getElementById("pendingReceiptCapturePanel");
+  if(capturePanel) capturePanel.hidden = !file;
   if(!status) return;
   if(!file){
     status.innerText = "No file selected.";
@@ -2506,7 +2617,7 @@ function setPendingReceiptSaving(isSaving, message = ""){
   const status = document.getElementById("pendingReceiptSaveStatus");
   if(saveBtn){
     saveBtn.disabled = isSaving;
-    saveBtn.innerText = isSaving ? "Saving Receipt..." : "Save Receipt";
+    saveBtn.innerText = isSaving ? "Saving receipt…" : "Save receipt";
   }
   if(status) status.innerText = message;
 }
@@ -2646,6 +2757,7 @@ function getPendingReceiptAttachTargetLabel(item){
 async function renderPendingReceiptList(){
   const list = document.getElementById("pendingReceiptList");
   if(!list) return;
+  const heading = document.getElementById("pendingReceiptInboxHeading");
 
   const { data: rows, error } = await supabaseClient
     .from("pending_receipts")
@@ -2656,14 +2768,17 @@ async function renderPendingReceiptList(){
 
   if(error){
     console.error("Pending receipts load error", error);
+    if(heading) heading.innerText = "Unmatched receipts";
     list.innerHTML = `<div class="small">Receipt inbox is not available yet.</div>`;
     return;
   }
 
   if(!rows?.length){
+    if(heading) heading.innerText = "Unmatched receipts";
     list.innerHTML = `<div class="small">No pending receipts.</div>`;
     return;
   }
+  if(heading) heading.innerText = `Unmatched receipts (${rows.length})`;
 
   const currentItem = data[currentIndex] || {};
   const canAttachToCurrent = (
@@ -2694,13 +2809,22 @@ async function renderPendingReceiptList(){
       ? `<button class="touchButton" style="background:#1565c0;color:white;" onclick="attachPendingReceiptToCurrentTransaction(${htmlJsString(row.id)}, ${htmlJsString(currentItem.id)})">Attach to ${escapeHtml(attachTargetLabel)}</button>`
       : "";
     return `
-      <div class="pendingReceiptItem" id="pendingReceiptItem-${rowDomId}">
-        <div class="pendingReceiptDisplay">
-          <div class="pendingReceiptMeta">
+      <details
+        class="pendingReceiptItem namedDisclosure receiptRowDisclosure"
+        id="pendingReceiptItem-${rowDomId}"
+        data-original-merchant="${merchantValue}"
+        data-original-date="${dateValue}"
+        data-original-amount="${amountValue}"
+      >
+        <summary>
+          <span class="pendingReceiptMeta">
             <strong>${merchant}</strong>
-            <span>${date} - ${escapeHtml(amount)}</span>
-            ${created ? `<span>${escapeHtml(created)}</span>` : ""}
-          </div>
+            <span>${date} • ${escapeHtml(amount)}</span>
+          </span>
+          <span class="disclosureMeta">Actions</span>
+        </summary>
+        <div class="pendingReceiptDisplay">
+          ${created ? `<div class="small pendingReceiptCreated">Added ${escapeHtml(created)}</div>` : ""}
           <div class="pendingReceiptActions">
             <button class="touchButton" style="background:#111827;color:white;" onclick="openPendingReceiptPreview(${htmlJsString(row.receipt_url)})">View</button>
             <button class="touchButton" style="background:#4b5563;color:white;" onclick="openPendingReceiptEdit(${htmlJsString(row.id)})">Edit</button>
@@ -2729,7 +2853,7 @@ async function renderPendingReceiptList(){
           </div>
           <div id="pendingReceiptEditStatus-${rowDomId}" class="small pendingReceiptStatus"></div>
         </form>
-      </div>
+      </details>
     `;
   }).join("");
 }
@@ -2738,6 +2862,7 @@ function openPendingReceiptEdit(pendingReceiptId){
   const rowDomId = pendingReceiptElementId(pendingReceiptId);
   const item = document.getElementById(`pendingReceiptItem-${rowDomId}`);
   if(!item) return;
+  item.open = true;
   item.classList.add("isEditing");
   const input = document.getElementById(`pendingReceiptEditMerchant-${rowDomId}`);
   if(input) input.focus();
@@ -2746,7 +2871,16 @@ function openPendingReceiptEdit(pendingReceiptId){
 function cancelPendingReceiptEdit(pendingReceiptId){
   const rowDomId = pendingReceiptElementId(pendingReceiptId);
   const item = document.getElementById(`pendingReceiptItem-${rowDomId}`);
-  if(item) item.classList.remove("isEditing");
+  if(!item) return;
+  const merchantInput = document.getElementById(`pendingReceiptEditMerchant-${rowDomId}`);
+  const dateInput = document.getElementById(`pendingReceiptEditDate-${rowDomId}`);
+  const amountInput = document.getElementById(`pendingReceiptEditAmount-${rowDomId}`);
+  const status = document.getElementById(`pendingReceiptEditStatus-${rowDomId}`);
+  if(merchantInput) merchantInput.value = item.dataset.originalMerchant || "";
+  if(dateInput) dateInput.value = item.dataset.originalDate || "";
+  if(amountInput) amountInput.value = item.dataset.originalAmount || "";
+  if(status) status.innerText = "";
+  item.classList.remove("isEditing");
 }
 
 function setPendingReceiptEditSaving(pendingReceiptId, isSaving, message = ""){
@@ -3597,9 +3731,26 @@ e.target.value = "";
 }
 }
 
-async function setReceiptVerification(isVerified){
-  const item = data[currentIndex];
-  if(!item?.id || !item.receipt_url) return;
+async function setReceiptVerification(
+  isVerified,
+  transactionId = "",
+  expectedReceiptPath = "",
+){
+  const requestedTransactionId = String(transactionId || "").trim();
+  const item = requestedTransactionId
+    ? data.find((row) => String(row?.id || "") === requestedTransactionId)
+    : data[currentIndex];
+  if(!item?.id || !item.receipt_url){
+    showToast("That receipt is no longer available. Reload and review it again.");
+    return;
+  }
+  if(
+    expectedReceiptPath
+    && String(item.receipt_url) !== String(expectedReceiptPath)
+  ){
+    showToast("The receipt changed while the preview was open. Review the current receipt before verifying it.");
+    return;
+  }
 
   const expectedReceiptUrl = String(item.receipt_url);
   const receiptMutationId = beginReceiptMutation(
@@ -3710,7 +3861,7 @@ function attachReceiptPreviewHandlers(container, { url, fileKind }){
   }, { once: true });
 }
 
-async function openReceiptViewerModal(item, backAction = "", title = "Receipt Preview"){
+async function openReceiptViewerModal(item, backAction = "", title = "Receipt Preview", allowVerification = false){
 
 const backRoute = typeof backAction === "string" ? backAction : "";
 setModalBackAction(backRoute ? ModalRoutes[backRoute] : (typeof backAction === "function" ? backAction : null));
@@ -3744,9 +3895,23 @@ if(!isCurrentModalAsyncTask(modalTaskId) || !session) return;
 
 const fileKind = inferReceiptFileKind(receiptPath);
 const renderAsPdf = fileKind === "pdf";
+const verificationContext = allowVerification
+  ? `
+    <div class="receiptVerificationContext">
+      <strong>${escapeHtml(item.Title || item.Vendor || "Purchase receipt")}</strong>
+      <span>${item.Date ? `${escapeHtml(String(item.Date).slice(0, 10))} • ` : ""}${Utils.money(item.Amount)}</span>
+    </div>
+  `
+  : "";
 const footerButtons = [
   `<button class="touchButton" style="background:#111827;color:white;" onclick="openReceiptFullscreen(${htmlJsString(url)}, ${htmlJsString(fileKind)})">Expand Fullscreen</button>`
 ];
+
+if(allowVerification && !item.receipt_verified){
+  footerButtons.push(
+    `<button class="touchButton" style="background:#0f766e;color:#fff;" onclick="closeModal();setReceiptVerification(true, ${htmlJsString(item.id)}, ${htmlJsString(receiptPath)})">Mark verified</button>`
+  );
+}
 
 if(backAction){
   if(backRoute){
@@ -3755,7 +3920,8 @@ if(backAction){
 }
 
 modalContent.innerHTML = `
-  <div style="height:100%;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:10px;">
+  <div style="height:100%;display:grid;grid-template-rows:${allowVerification ? "auto minmax(0,1fr) auto" : "minmax(0,1fr) auto"};gap:10px;">
+    ${verificationContext}
     <div class="receiptViewport" id="receiptPreviewViewport" style="max-height:100%;">
       ${renderAsPdf ? `<iframe src="${escapeHtml(url)}" title="Receipt PDF" loading="lazy"></iframe>` : `<img src="${escapeHtml(url)}" alt="Receipt image" loading="lazy" decoding="async">`}
     </div>
@@ -3772,6 +3938,11 @@ attachReceiptPreviewHandlers(previewViewport, { url, fileKind: renderAsPdf ? "pd
 async function viewReceipt(){
   const item = data[currentIndex];
   await openReceiptViewerModal(item);
+}
+
+async function reviewReceiptForVerification(){
+  const item = data[currentIndex];
+  await openReceiptViewerModal(item, "", "Review Receipt", true);
 }
 
 async function removeReceipt(){
@@ -3934,76 +4105,175 @@ function goBack(){
 
 /* Category Buttons */
 
-function renderCategories(){
-const div=document.getElementById("categoryButtons");
-if(!div) return;
+function getPrimaryReviewTask(item, readiness, receiptBusy){
+  const visibleIndexes = getVisibleIndexes();
+  const visiblePosition = visibleIndexes.indexOf(currentIndex);
+  const hasNext = visiblePosition >= 0 && visiblePosition < visibleIndexes.length - 1;
+  const nextButton = (label = "Next purchase") => `
+    <button type="button" class="category-btn primaryTaskButton" onclick="goNext()" ${hasNext ? "" : "disabled"}>
+      ${hasNext ? escapeHtml(label) : "Queue item complete"}
+    </button>
+  `;
 
-const item = data[currentIndex] || {};
-const receiptVerificationPending = item.ReceiptVerificationPending === true;
-const receiptMutationPending = item.ReceiptMutationPending === true
-  || isReceiptMutationInFlight(item);
-const receiptBusy = receiptVerificationPending || receiptMutationPending;
-const manuallyDeletable = isManuallyDeletableTransaction(item);
+  if(readiness.state === "draft_split"){
+    return {
+      title: "Finish the split",
+      detail: "Balance every line and give each line its final category.",
+      action: `<button type="button" class="category-btn primaryTaskButton" onclick="openSplitModal()">Finish split</button>`,
+    };
+  }
 
-const receiptButtons = item.AccountingExcluded ? `
-  <div class="receiptVerificationStatus pending">
-    Receipt linking is held until this Amazon item is reconciled to its bank charge.
-  </div>
-  <div class="small">You can categorize the item now. It remains outside accounting and receipt readiness until reconciliation completes.</div>
-` : `
-  <div class="receiptVerificationStatus ${receiptBusy ? "pending" : item.receipt_verified ? "verified" : item.receipt_url ? "pending" : "missing"}">
-    ${receiptVerificationPending ? "Saving receipt verification…" : receiptMutationPending ? "Updating receipt…" : item.receipt_verified ? "✓ Receipt verified" : item.receipt_url ? "Receipt attached — verification pending" : "Receipt missing"}
-  </div>
-  <div class="pillRow">
-    ${item.receipt_url ? `<button class="compactActionBtn primary touchButton" onclick="viewReceipt()">👁 View</button>` : ""}
-    ${item.receipt_url ? `<button class="compactActionBtn analyze touchButton" onclick="analyzeSplitReceipt()" ${receiptBusy ? "disabled" : ""}>Analyze &amp; Split</button>` : ""}
-    ${item.receipt_url ? `<button class="compactActionBtn ${item.receipt_verified ? "verified" : "verify"} touchButton" onclick="setReceiptVerification(${item.receipt_verified ? "false" : "true"})" ${receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${receiptVerificationPending ? "Saving Verification…" : receiptMutationPending ? "Receipt Busy…" : item.receipt_verified ? "Undo Verification" : "I Reviewed It — Mark Verified"}</button>` : ""}
-    <button type="button" class="compactActionBtn upload" onclick="triggerReceiptFileInput('receiptUploadInput')" ${receiptBusy ? "disabled" : ""}>📎 Add Receipt</button>
-    ${item.receipt_url ? `<button class="compactActionBtn danger touchButton" onclick="removeReceipt()" ${receiptBusy ? "disabled" : ""}>✕ Remove Receipt</button>` : ""}
+  if(!isTransactionFullyCategorized(item)){
+    return {
+      title: "Choose what this purchase is",
+      detail: "Select the category that matches the item, not the purchase date.",
+      action: `<button type="button" class="category-btn primaryTaskButton" onclick="openCategoryModal()">Choose category</button>`,
+    };
+  }
+
+  if(item.CategorySavePending === true || String(item.id || "") === categorySaveTransactionId){
+    return {
+      title: "Saving category…",
+      detail: "The next task will appear when this change finishes.",
+      action: `<button type="button" class="category-btn primaryTaskButton" disabled aria-busy="true">Saving…</button>`,
+    };
+  }
+
+  if(item.AccountingExcluded !== true && receiptBusy){
+    return {
+      title: "Receipt update in progress…",
+      detail: "The next receipt task will appear when this change finishes.",
+      action: `<button type="button" class="category-btn primaryTaskButton" disabled aria-busy="true">Updating receipt…</button>`,
+    };
+  }
+
+  if(item.AccountingExcluded !== true && !item.receipt_url){
+    return {
+      title: "Add the receipt",
+      detail: "Attach the purchase evidence before this item can be export ready.",
+      action: `<button type="button" class="category-btn primaryTaskButton" onclick="triggerReceiptFileInput('receiptUploadInput')">Add receipt</button>`,
+    };
+  }
+
+  if(item.AccountingExcluded !== true && !item.receipt_verified){
+    return {
+      title: "Review and verify the receipt",
+      detail: "Confirm the receipt belongs to this purchase, then mark it verified.",
+      action: `<button type="button" class="category-btn primaryTaskButton" onclick="reviewReceiptForVerification()">Review receipt</button>`,
+    };
+  }
+
+  if(readiness.state === "export_ready"){
+    return {
+      title: "Ready to export",
+      detail: "Category and verified receipt checks are complete.",
+      action: nextButton(),
+    };
+  }
+
+  if(item.AccountingExcluded === true){
+    return {
+      title: "Categorized — awaiting reconciliation",
+      detail: "This Amazon item stays itemized, but remains outside totals and export until it matches the bank charge.",
+      action: nextButton(),
+    };
+  }
+
+  return {
+    title: "Resolve the remaining review item",
+    detail: "Open the explanation and supporting actions for this purchase.",
+    action: `<button type="button" class="category-btn primaryTaskButton" onclick="openCurrentReviewDetails()">Review issue</button>`,
+  };
+}
+
+function openCurrentReviewDetails(){
+  const readinessDetails = document.getElementById("currentReadinessDetails");
+  const actionDetails = document.getElementById("transactionActionDetails");
+  if(readinessDetails) readinessDetails.open = true;
+  if(actionDetails) actionDetails.open = true;
+  readinessDetails?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+}
+
+function renderCategories(item = data[currentIndex] || {}, readiness = getReadinessAssessment(item)){
+  const div = document.getElementById("categoryButtons");
+  if(!div) return;
+
+  const receiptVerificationPending = item.ReceiptVerificationPending === true;
+  const receiptMutationPending = item.ReceiptMutationPending === true
+    || isReceiptMutationInFlight(item);
+  const receiptBusy = receiptVerificationPending || receiptMutationPending;
+  const manuallyDeletable = isManuallyDeletableTransaction(item);
+  const primaryTask = getPrimaryReviewTask(item, readiness, receiptBusy);
+  const visibleIndexes = getVisibleIndexes();
+  const visiblePosition = visibleIndexes.indexOf(currentIndex);
+  const previousDetails = div.querySelector("#transactionActionDetails");
+  const itemKey = String(item.id || currentIndex);
+  const keepDetailsOpen = previousDetails?.open === true
+    && previousDetails.dataset.transactionId === itemKey;
+  const receiptUploadInput = item.AccountingExcluded === true ? "" : `
     <input id="receiptUploadInput" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="attachReceipt(event)">
-  </div>`;
+  `;
 
-div.innerHTML = `
-  <div class="workflowSection">
-    <section class="uiSection">
-      <div class="sectionLabel">Navigation</div>
-      <div class="navActionRow">
-        <button class="navBtn" onclick="goBack()">⬅ Back</button>
-        <button class="navBtn" onclick="goNext()">Next ➡</button>
+  const receiptActions = item.AccountingExcluded === true ? "" : `
+    <section class="uiSection compactActionSection">
+      <div class="sectionLabel">Receipt</div>
+      <div class="receiptVerificationStatus ${receiptBusy ? "pending" : item.receipt_verified ? "verified" : item.receipt_url ? "pending" : "missing"}">
+        ${receiptVerificationPending ? "Saving receipt verification…" : receiptMutationPending ? "Updating receipt…" : item.receipt_verified ? "✓ Receipt verified" : item.receipt_url ? "Receipt attached — verification pending" : "Receipt missing"}
+      </div>
+      <div class="pillRow">
+        ${item.receipt_url ? `<button type="button" class="compactActionBtn primary touchButton" onclick="viewReceipt()">View receipt</button>` : ""}
+        ${item.receipt_url ? `<button type="button" class="compactActionBtn analyze touchButton" onclick="analyzeSplitReceipt()" ${receiptBusy ? "disabled" : ""}>Analyze &amp; split</button>` : ""}
+        ${item.receipt_url ? `<button type="button" class="compactActionBtn ${item.receipt_verified ? "verified" : "verify"} touchButton" onclick="setReceiptVerification(${item.receipt_verified ? "false" : "true"})" ${receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${receiptVerificationPending ? "Saving verification…" : receiptMutationPending ? "Receipt busy…" : item.receipt_verified ? "Undo verification" : "Mark verified"}</button>` : ""}
+        <button type="button" class="compactActionBtn upload touchButton" onclick="triggerReceiptFileInput('receiptUploadInput')" ${receiptBusy ? "disabled" : ""}>Add or replace receipt</button>
+        ${item.receipt_url ? `<button type="button" class="compactActionBtn danger touchButton" onclick="removeReceipt()" ${receiptBusy ? "disabled" : ""}>Remove receipt</button>` : ""}
       </div>
     </section>
+  `;
 
-    <section class="uiSection">
-      <div class="sectionLabel">Categorization Actions</div>
-      <div class="middleActions categoryPickerActions">
-        <button class="category-btn" style="background:#1e3a8a;" onclick="openCategoryModal()">Choose Category</button>
-        <button class="category-btn" style="background:#ff9800;" onclick="openSplitModal()">Split Transaction</button>
+  div.innerHTML = `
+    <div class="workflowSection minimalReviewWorkflow">
+      <div class="navActionRow compactReviewNav" aria-label="Purchase navigation">
+        <button type="button" class="navBtn" onclick="goBack()" ${visiblePosition > 0 ? "" : "disabled"}>Back</button>
+        <button type="button" class="navBtn" onclick="goNext()" ${visiblePosition >= 0 && visiblePosition < visibleIndexes.length - 1 ? "" : "disabled"}>Next</button>
       </div>
-    </section>
 
-    <section class="uiSection">
-      <div class="sectionLabel">Tools</div>
-      <button class="secondaryActionBtn toolsBtn touchButton" onclick="askAI()">Ask AI</button>
-    </section>
-
-    <section class="uiSection">
-      <div class="sectionLabel">Receipt Actions</div>
-      ${receiptButtons}
-    </section>
-
-    ${manuallyDeletable ? `
-      <section class="uiSection dangerZone">
-        <div class="sectionLabel">Danger Zone</div>
-        <button id="deleteTransactionBtn" class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()" ${transactionDeleteInFlight || receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${transactionDeleteInFlight ? "Deleting Transaction…" : receiptMutationPending ? "Receipt Busy…" : "Delete Manual Transaction"}</button>
+      <section class="uiSection primaryReviewTask" aria-label="Next review task">
+        <div class="sectionLabel">Next task</div>
+        <strong>${escapeHtml(primaryTask.title)}</strong>
+        <p class="small">${escapeHtml(primaryTask.detail)}</p>
+        ${primaryTask.action}
       </section>
-    ` : `
-      <section class="uiSection sourceManagedNotice" aria-label="Source-managed transaction">
-        <div class="sectionLabel">Source Managed</div>
-        <p>This purchase is maintained by ${escapeHtml(item.Source || "its connected source")}. Correct it at the source, then sync again.</p>
-      </section>
-    `}
-  </div>
-`;
+
+      <details id="transactionActionDetails" class="transactionActionDetails" data-transaction-id="${escapeHtml(itemKey)}"${keepDetailsOpen ? " open" : ""}>
+        <summary>Other purchase actions</summary>
+        <div class="secondaryPurchaseActions">
+          <section class="uiSection compactActionSection">
+            <div class="sectionLabel">Category</div>
+            <div class="middleActions categoryPickerActions">
+              <button type="button" class="category-btn" onclick="openCategoryModal()">Choose category</button>
+              <button type="button" class="category-btn" onclick="openSplitModal()">Split transaction</button>
+              <button type="button" class="secondaryActionBtn toolsBtn touchButton" onclick="askAI()">Ask AI</button>
+            </div>
+          </section>
+
+          ${receiptActions}
+
+          ${manuallyDeletable ? `
+            <section class="uiSection dangerZone compactActionSection">
+              <div class="sectionLabel">Manual purchase</div>
+              <button id="deleteTransactionBtn" class="deletePillBtn touchButton" style="width:100%;" onclick="deleteTransaction()" ${transactionDeleteInFlight || receiptBusy ? "disabled aria-busy=\"true\"" : ""}>${transactionDeleteInFlight ? "Deleting transaction…" : receiptMutationPending ? "Receipt busy…" : "Delete Manual Transaction"}</button>
+            </section>
+          ` : `
+            <section class="uiSection sourceManagedNotice compactActionSection" aria-label="Source-managed transaction">
+              <div class="sectionLabel">Source Managed</div>
+              <p>This purchase is maintained by ${escapeHtml(item.Source || "its connected source")}. Correct it at the source, then sync again.</p>
+            </section>
+          `}
+        </div>
+      </details>
+      ${receiptUploadInput}
+    </div>
+  `;
 }
 
 
@@ -6815,16 +7085,20 @@ document.addEventListener("keydown",function(e){
 /* Show Card */
 
 function showCard(){
+  const lineItemsSection = document.getElementById("lineItemsSection");
 
   if(!data.length){
     cardTitle.innerText = "No Transactions";
     cardMeta.innerHTML = `<div class="emptyState">Connect a data source or create a transaction to begin.</div>`;
-    splitSummary.innerHTML = `<div class="small">No line items.</div>`;
+    splitSummary.innerHTML = "";
+    if(lineItemsSection) lineItemsSection.hidden = true;
     currentCategory.innerText = "";
     document.getElementById("categoryButtons").innerHTML = "";
     const resetButton = document.getElementById("resetSplitsBtn");
     if(resetButton) resetButton.style.display = "none";
-    document.getElementById("positionIndicator").innerText = "";
+    const positionIndicator = document.getElementById("positionIndicator");
+    positionIndicator.innerText = "";
+    positionIndicator.removeAttribute("aria-label");
     updateReviewDashboard();
     return;
   }
@@ -6834,12 +7108,15 @@ function showCard(){
   if(visible.length === 0){
     cardTitle.innerText = "No Transactions Found";
     cardMeta.innerHTML = `<div class="emptyState">Nothing matches the current filters. Clear or change a filter to continue.</div>`;
-    splitSummary.innerHTML = `<div class="small">No line items.</div>`;
+    splitSummary.innerHTML = "";
+    if(lineItemsSection) lineItemsSection.hidden = true;
     currentCategory.innerText = "";
     document.getElementById("categoryButtons").innerHTML = "";
     const resetButton = document.getElementById("resetSplitsBtn");
     if(resetButton) resetButton.style.display = "none";
-    document.getElementById("positionIndicator").innerText = "";
+    const positionIndicator = document.getElementById("positionIndicator");
+    positionIndicator.innerText = "";
+    positionIndicator.removeAttribute("aria-label");
     updateReviewDashboard();
     return;
   }
@@ -6850,8 +7127,12 @@ function showCard(){
 
   const position = visible.indexOf(currentIndex) + 1;
 
-  document.getElementById("positionIndicator").innerText =
-    `Transaction ${position} of ${visible.length}`;
+  const positionIndicator = document.getElementById("positionIndicator");
+  positionIndicator.innerText = `${position} / ${visible.length}`;
+  positionIndicator.setAttribute(
+    "aria-label",
+    `Purchase ${position} of ${visible.length}`,
+  );
 
   const item = data[currentIndex];
   const readiness = getReadinessAssessment(item);
@@ -6869,22 +7150,35 @@ function showCard(){
     ? `<br><strong class="pendingSourceStatus">Source status: Pending settlement</strong>`
     : "";
   const accountingStatusLine = item.AccountingExcluded
-    ? `<div class="sourceAccountingHoldCallout"><strong>Item-level review only — not in accounting totals</strong><span>This Amazon item is available to categorize, but it remains outside readiness and tax export until the matching bank charge is reconciled.</span></div>`
+    ? `<div class="sourceAccountingHoldCallout"><strong>Reconciliation hold</strong><span>Categorize this Amazon item now; it stays out of totals and export until matched to the bank charge.</span></div>`
     : "";
+  const bookYearWarning = taxYear
+    ? ""
+    : `<div class="bookYearWarning">Purchase date or book year needs review before export.</div>`;
+  const readinessReasons = Array.isArray(readiness.reasons)
+    ? readiness.reasons.filter(Boolean)
+    : [];
   cardMeta.innerHTML =
   `<div class="transactionMeta">
     <div class="transactionStatusRow">
       <span class="readinessBadge ${escapeHtml(readiness.state)}">${escapeHtml(getReadinessLabel(readiness.state))}</span>
-      <span class="bookYearBadge">${taxYear ? `Book year ${taxYear}` : "Book year needs review"}</span>
     </div>
     ${item.Date ? `Date: ${escapeHtml(item.Date)}<br>` : ""}Amount: $${normalizeMoney(item.Amount).toFixed(2)}${sourceLine}${sourceStatusLine}
-    ${readiness.reasons?.length ? `<div class="readinessReasons">${readiness.reasons.map(escapeHtml).join(" • ")}</div>` : ""}
+    ${bookYearWarning}
     ${accountingStatusLine}
+    ${readinessReasons.length ? `
+      <details id="currentReadinessDetails" class="readinessDetails">
+        <summary>Why this needs attention</summary>
+        <div class="readinessReasons">${readinessReasons.map(escapeHtml).join(" • ")}</div>
+      </details>
+    ` : ""}
   </div>`;
 
-  splitSummary.innerHTML = buildSplitSummaryHTML(item);
+  const hasSplitLines = Array.isArray(item.Splits) && item.Splits.length > 0;
+  splitSummary.innerHTML = hasSplitLines ? buildSplitSummaryHTML(item) : "";
+  if(lineItemsSection) lineItemsSection.hidden = !hasSplitLines;
 
-  const categoryLabel = item.Splits && item.Splits.length
+  const categoryLabel = hasSplitLines
     ? "Split transaction"
     : normalizeCategoryName(item.Category || "Uncategorized");
   const hasInvalidSplitAllocation = item.Splits?.length
@@ -6895,23 +7189,23 @@ function showCard(){
     ? [...new Set(item.Splits.map((split) => getCategoryTaxMetadata(split.Category, item).tax_treatment))]
     : [getCategoryTaxMetadata(item.Category || "Needs Review", item).tax_treatment];
   const treatmentSummary = itemTreatments.length > 1
-    ? "Mixed tax treatments"
+    ? "Mixed treatment"
     : itemTreatments[0] === "inventory"
-      ? "Inventory / COGS input — not a current expense"
+      ? "Inventory / later COGS — not current expense"
       : itemTreatments[0] === "expense"
-        ? "Current expense candidate"
-        : "Tax treatment requires review";
+        ? "Current expense"
+        : "Needs tax review";
   const treatmentClass = itemTreatments.length > 1 ? "review" : (itemTreatments[0] || "review");
 
   currentCategory.innerHTML = `
     <div class="currentCategoryRow">
-      <span class="currentCategoryBadge">Current Category: ${escapeHtml(categoryLabel)}</span>
+      <span class="currentCategoryBadge">Category: ${escapeHtml(categoryLabel)}</span>
       <span class="currentTaxTreatmentBadge ${escapeHtml(treatmentClass)}">${escapeHtml(treatmentSummary)}</span>
     </div>
   `;
   const resetButton = document.getElementById("resetSplitsBtn");
-  if(resetButton) resetButton.style.display = item.Splits?.length ? "block" : "none";
-  renderCategories();
+  if(resetButton) resetButton.style.display = hasSplitLines ? "block" : "none";
+  renderCategories(item, readiness);
   updateReviewDashboard();
 }
 
@@ -6999,9 +7293,13 @@ function updateTotals(){
 function isTransactionFullyCategorized(item){
   if(!item) return false;
   if(Array.isArray(item.Splits) && item.Splits.length){
-    return item.Splits.every((split) => Boolean(String(split?.Category || "").trim()));
+    return item.Splits.every((split) => {
+      const category = normalizeCategoryName(split?.Category || "Needs Review");
+      return Boolean(String(split?.Category || "").trim()) && category !== "Needs Review";
+    });
   }
-  return Boolean(String(item.Category || "").trim());
+  const category = normalizeCategoryName(item.Category || "Needs Review");
+  return Boolean(String(item.Category || "").trim()) && category !== "Needs Review";
 }
 
 function updateProgress(){
@@ -7014,21 +7312,20 @@ function updateProgress(){
       })
     : null;
   const total = rows.length;
-  const accountingExcluded = summary?.accountingExcludedCount || 0;
-  const accountingTotal = Math.max(0, total - accountingExcluded);
   const ready = summary?.counts?.export_ready || 0;
-  const categorized = rows.filter(isTransactionFullyCategorized).length;
-  const review = Math.max(0, accountingTotal - ready);
-  const percent = accountingTotal ? Math.round((ready / accountingTotal) * 100) : 0;
+  const attention = Math.max(0, total - ready);
+  const percent = total ? Math.round((ready / total) * 100) : 0;
   progressBar.style.width = `${percent}%`;
   progressBar.setAttribute("aria-valuenow", String(percent));
-  progressText.innerText = `${ready} of ${accountingTotal} accounting purchases export ready (${percent}%) • ${categorized} fully categorized • ${review} still needs work${accountingExcluded ? ` • ${accountingExcluded} awaiting reconciliation` : ""}`;
+  progressText.innerText = `${ready} ready to export • ${attention} need attention`;
   updateReviewDashboard();
 }
 
 function updateReviewDashboard(){
   const container = document.getElementById("reviewQueueSummary");
   if(!container || !Domain?.summarizeQueue) return;
+  const disclosure = document.getElementById("reviewQueueDisclosure");
+  const disclosureWasOpen = disclosure?.open === true;
 
   const indexes = getReportIndexes();
   const rows = indexes.map((index) => data[index]);
@@ -7039,7 +7336,12 @@ function updateReviewDashboard(){
   const unverifiedReceipts = rows.filter((item) =>
     !item.AccountingExcluded && item.receipt_url && !item.receipt_verified
   ).length;
-  const inventoryAmount = Domain.centsToAmount(summary.treatmentTotalsCents.inventory_asset_until_sold || 0);
+  const ready = summary.counts.export_ready || 0;
+  const attention = Math.max(0, summary.totalCount - ready);
+  const compactSummary = document.getElementById("reviewQueueSummaryCompact");
+  if(compactSummary){
+    compactSummary.textContent = `${ready} ready • ${attention} need attention`;
+  }
   const primaryButtons = [
     ["needs_review", "Needs review", summary.counts.needs_review],
     ["without_receipt", "Missing receipts", summary.receiptMissingCount],
@@ -7077,17 +7379,11 @@ function updateReviewDashboard(){
         ${secondaryButtons.map(renderQueueButton).join("")}
       </div>
     </details>
-    <div class="inventoryCogsCallout">
-      <strong>${Utils.money(inventoryAmount)} inventory / COGS inputs</strong>
-      <span>Held out of current expenses. Final COGS still requires beginning inventory, ending inventory, and the applicable accounting method.</span>
-    </div>
-    ${summary.accountingExcludedCount ? `
-      <div class="sourceAccountingHoldCallout">
-        <strong>${summary.accountingExcludedCount} Amazon item${summary.accountingExcludedCount === 1 ? "" : "s"} visible for categorization, excluded from accounting</strong>
-        <span>${Utils.money(Domain.centsToAmount(summary.accountingExcludedCents))} remains outside totals and tax export until Amazon/Plaid reconciliation is complete.</span>
-      </div>
-    ` : ""}
   `;
+
+  if(disclosure){
+    disclosure.open = disclosureWasOpen || activeTransactionTypeFilter !== "all";
+  }
 }
 
 function setReviewQueueFilter(filter){
@@ -7218,8 +7514,8 @@ function exportExcel(){
         <div><strong>${Utils.money(inventoryAmount)}</strong><span>Inventory / COGS inputs</span></div>
       </div>
       <div class="inventoryCogsCallout">
-        <strong>Inventory is not exported as a current expense.</strong>
-        <span>The workbook includes inventory-input detail and a Schedule C Part III rollforward template. Final COGS stays provisional until beginning and ending inventory and other required costs are completed.</span>
+        <strong>Inventory is not a current expense.</strong>
+        <span>It is listed separately; provisional COGS still requires confirmed beginning inventory, ending inventory, and other applicable costs.</span>
       </div>
       ${summary.accountingExcludedCount ? `
         <div class="sourceAccountingHoldCallout">
@@ -7352,7 +7648,7 @@ function buildQaReviewRows(){
 
 function openQaReviewModal(){
   const rows = buildQaReviewRows();
-  modalTitle.innerText = "QA Review";
+  modalTitle.innerText = "Review Issues";
 
   if(!rows.length){
     modalContent.innerHTML = `<div style="padding:10px;" class="small">No current QA review items.</div>`;

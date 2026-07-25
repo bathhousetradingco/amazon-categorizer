@@ -106,6 +106,18 @@ test("the browser sends an id and exact receipt snapshot and applies authoritati
   assert.match(appJs, /p_expected_receipt_url: expectedReceiptUrl/);
   assert.match(appJs, /applyAuthoritativeReceiptState\(item, savedVerification\)/);
   assert.match(appJs, /savedVerification\.matched_expected_receipt !== true/);
+  assert.match(
+    appJs,
+    /data\.find\(\(row\) => String\(row\?\.id \|\| ""\) === requestedTransactionId\)/,
+  );
+  assert.match(
+    appJs,
+    /expectedReceiptPath[\s\S]*String\(item\.receipt_url\) !== String\(expectedReceiptPath\)/,
+  );
+  assert.match(
+    appJs,
+    /setReceiptVerification\(true, \$\{htmlJsString\(item\.id\)\}, \$\{htmlJsString\(receiptPath\)\}\)/,
+  );
 });
 
 test("one transaction-level lock covers every receipt lifecycle action", () => {
