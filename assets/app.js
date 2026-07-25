@@ -644,9 +644,21 @@ function showAppView(viewName){
   });
 
   if(requested === "reports") updateTotals();
-  if(requested === "receipts") renderUnlinkedSourceReceiptEvidence();
+  if(requested === "receipts"){
+    const dateInput = document.getElementById("pendingReceiptDate");
+    if(dateInput && !dateInput.value) dateInput.value = getTodayInputDate();
+    renderUnlinkedSourceReceiptEvidence();
+    renderPendingReceiptList();
+  }
   if(requested === "review") updateReviewDashboard();
-  announceStatus(`${requested === "sources" ? "Data Sources" : requested.charAt(0).toUpperCase() + requested.slice(1)} view opened.`);
+  updateScopeSummaries();
+  const viewLabel = {
+    review: "Categorize",
+    receipts: "Receipts",
+    reports: "Reports",
+    sources: "More",
+  }[requested] || "Categorize";
+  announceStatus(`${viewLabel} view opened.`);
 }
 
 function renderUnlinkedSourceReceiptEvidence(){
@@ -721,7 +733,6 @@ let unlinkedSourceReceiptEvidence=[];
 let pendingCsvImportRows=[];
 let currentIndex=0;
 let showOnlyUncategorized=false;
-let activeSearchFilter=null;
 let activeYearFilter = getCurrentYearFilter();
 let activeStartDateFilter = null;
 let activeEndDateFilter = null;
@@ -873,6 +884,7 @@ data = rows
   updateTotals();
   updateProgress();
   showCard();
+  updateDateFilterSummary();
   updateAuthenticatedUser();
   renderUnlinkedSourceReceiptEvidence();
 
@@ -1683,7 +1695,8 @@ function getTaxCrosswalkReviewReason(categoryName, taxMeta, status){
 function openSearchModal(){
 modalTitle.innerText="Search Transactions";
 modalContent.innerHTML=`
-<input type="text" id="searchInput" placeholder="Search vendor or amount..." style="margin-bottom:10px;">
+<input type="search" id="searchInput" placeholder="Find item, vendor, date, order, category, or amount" style="margin-bottom:10px;">
+<div class="small" style="margin-bottom:8px;">Search finds a purchase in ${escapeHtml(getPeriodScopeLabel().toLowerCase())}. It does not change totals, reports, or exports.</div>
 <div id="searchResults"></div>
 `;
 document.getElementById("searchInput").addEventListener("input",updateSearchResults);
@@ -2046,8 +2059,6 @@ function formatAmazonBusinessErrorDetails(details){
 
 function applyYearFilter(yearValue){
   activeYearFilter = yearValue || null;
-  activeSearchFilter = null;
-  document.getElementById("clearSearchBtn").style.display = "none";
   currentIndex = 0;
   const hasYearFilter = !!activeYearFilter;
   const hasDateRange = !!(activeStartDateFilter || activeEndDateFilter);
@@ -2081,7 +2092,6 @@ function applyTransactionTypeFilter(){
   const hasDateRange = !!(activeStartDateFilter || activeEndDateFilter);
   const hasTypeFilter = val !== "all";
   document.getElementById("clearDateBtn").style.display = (hasYearFilter || hasDateRange || hasTypeFilter) ? "block" : "none";
-  updateTotals();
   updateProgress();
   showCard();
   updateDateFilterSummary();
@@ -2111,7 +2121,7 @@ function openDateFilterModal(){
   });
   const sortedYears = Array.from(years).sort((a,b)=>b-a);
 
-  modalTitle.innerText = "Date Filter";
+  modalTitle.innerText = "Book Period";
   modalContent.innerHTML = `
     <div style="display:grid;gap:10px;padding:8px 0;">
       <label>Year
@@ -2127,7 +2137,7 @@ function openDateFilterModal(){
         <input type="date" id="modalEndDateFilter" value="${activeEndDateFilter || ""}">
       </label>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <button class="touchButton" style="background:#0f766e;color:#fff;" onclick="applyDateFilterFromModal()">Apply Filter</button>
+        <button class="touchButton" style="background:#0f766e;color:#fff;" onclick="applyDateFilterFromModal()">Apply Period</button>
         <button class="touchButton" style="background:#6b7280;color:#fff;" onclick="closeModal()">Cancel</button>
       </div>
     </div>
@@ -2144,14 +2154,8 @@ function applyDateFilterFromModal(){
   closeModal();
 }
 
-function updateDateFilterSummary(){
-  const summaryEl = document.getElementById("dateFilterSummary");
-  if(!summaryEl) return;
-  const parts = [];
-  if(activeYearFilter) parts.push(`Year: ${activeYearFilter}`);
-  if(activeStartDateFilter) parts.push(`From: ${activeStartDateFilter}`);
-  if(activeEndDateFilter) parts.push(`To: ${activeEndDateFilter}`);
-  const typeLabels = {
+function getTransactionTypeFilterLabel(value = activeTransactionTypeFilter){
+  return {
     uncategorized: "Uncategorized",
     categorized: "Categorized",
     draft_split: "Draft splits",
@@ -2160,69 +2164,122 @@ function updateDateFilterSummary(){
     unreconciled_source: "Unreconciled Amazon items",
     with_receipt: "With receipt",
     without_receipt: "Without receipt",
-    receipt_unverified: "Attached but unverified"
-  };
-  if(activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
-    parts.push(typeLabels[activeTransactionTypeFilter] || activeTransactionTypeFilter);
+    receipt_unverified: "Attached but unverified",
+  }[value] || "";
+}
+
+function getPeriodScopeLabel(){
+  const parts = [];
+  if(activeYearFilter) parts.push(`Year ${activeYearFilter}`);
+  if(activeStartDateFilter) parts.push(`From ${activeStartDateFilter}`);
+  if(activeEndDateFilter) parts.push(`Through ${activeEndDateFilter}`);
+  return parts.length ? parts.join(" • ") : "All dates";
+}
+
+function getReviewScopeLabel(){
+  const queueLabel = getTransactionTypeFilterLabel();
+  return queueLabel
+    ? `Queue: ${queueLabel}`
+    : "All queue statuses";
+}
+
+function setScopeSummaryText(container, text){
+  if(!container) return;
+  const existingTextTarget = container.querySelector("[data-scope-summary-text]");
+  if(existingTextTarget){
+    existingTextTarget.textContent = text;
+    return;
   }
-  summaryEl.innerText = parts.length ? parts.join(" • ") : "All dates";
-}
-
-function updateSearchResults(){
-const query=document.getElementById("searchInput").value.trim().toLowerCase();
-const resultsDiv=document.getElementById("searchResults");
-resultsDiv.innerHTML="";
-if(!query) return;
-
-const numeric=parseFloat(query);
-
-getVisibleIndexes().forEach(i=>{
-  const d = data[i];
-let vendorMatch=d.Vendor && d.Vendor.toLowerCase().includes(query);
-let amountMatch=!isNaN(numeric) && normalizeMoney(d.Amount)===numeric;
-
-if(vendorMatch || amountMatch){
-resultsDiv.innerHTML+=`
-<button type="button" class="modalItem" onclick="applySearchFilter(${i})">
-${escapeHtml(d.Vendor || d.Title || "Untitled Transaction")} — $${normalizeMoney(d.Amount).toFixed(2)}
-</button>`;
-}
-});
-}
-
-function applySearchFilter(index){
-
-  const visible = getVisibleIndexes();
-
-  // If the clicked item is NOT inside the current filtered view,
-  // do NOT jump to it.
-  if(!visible.includes(index)){
-    alert("This transaction is outside your current filter.");
+  if(!container.children.length){
+    container.textContent = text;
     return;
   }
 
-  const item = data[index];
-  activeSearchFilter = {
-    id: item?.id || null,
-    index
-  };
-  document.getElementById("clearSearchBtn").style.display = "block";
-  currentIndex = index;
+  const textTarget = document.createElement("span");
+  textTarget.className = "scopeSummaryText";
+  textTarget.dataset.scopeSummaryText = "true";
+  textTarget.textContent = text;
+  container.prepend(textTarget);
+}
 
-  closeModal();
-  updateTotals();
-  updateProgress();
-  showCard();
+function updateScopeSummaries(){
+  const reviewSummary = document.getElementById("reviewScopeSummary");
+  const reportSummary = document.getElementById("reportScopeSummary");
+  if(reviewSummary){
+    const reviewCount = getVisibleIndexes().length;
+    setScopeSummaryText(
+      reviewSummary,
+      `${getReviewScopeLabel()} • ${reviewCount} purchase${reviewCount === 1 ? "" : "s"} shown`,
+    );
+  }
+  if(reportSummary){
+    const reportIndexes = getReportIndexes();
+    const accountingCount = reportIndexes.filter(
+      (index) => data[index]?.AccountingExcluded !== true,
+    ).length;
+    const reconciliationHoldCount = reportIndexes.length - accountingCount;
+    const holdSummary = reconciliationHoldCount
+      ? ` • ${reconciliationHoldCount} reconciliation hold${reconciliationHoldCount === 1 ? "" : "s"} excluded from totals`
+      : "";
+    setScopeSummaryText(
+      reportSummary,
+      `${getPeriodScopeLabel()} • ${accountingCount} accounting purchase${accountingCount === 1 ? "" : "s"}${holdSummary} • Review queue filters do not change reports`,
+    );
+  }
+}
 
-  window.scrollTo({ top: 0, behavior: "smooth" });
+function updateDateFilterSummary(){
+  const summaryEl = document.getElementById("dateFilterSummary");
+  if(summaryEl) summaryEl.innerText = `Book period: ${getPeriodScopeLabel()}`;
+  updateScopeSummaries();
+}
+
+function updateSearchResults(){
+  const query = document.getElementById("searchInput")?.value.trim().toLowerCase() || "";
+  const resultsDiv = document.getElementById("searchResults");
+  if(!resultsDiv) return;
+  resultsDiv.innerHTML = "";
+  if(!query) return;
+
+  const numeric = Number(query);
+  const exactAmount = Number.isFinite(numeric) ? numeric : null;
+  const matches = getReportIndexes().filter((index) => {
+    const item = data[index] || {};
+    const searchableText = [
+      item.Title,
+      item.Vendor,
+      item.Date,
+      item.AmazonBusinessOrderId,
+      item.Category,
+    ].filter(Boolean).join(" ").toLowerCase();
+    return searchableText.includes(query)
+      || (exactAmount !== null && normalizeMoney(item.Amount) === exactAmount);
+  });
+
+  if(!matches.length){
+    resultsDiv.innerHTML = `<div class="emptyState">No purchases match within ${escapeHtml(getPeriodScopeLabel().toLowerCase())}.</div>`;
+    return;
+  }
+
+  resultsDiv.innerHTML = matches.map((index) => {
+    const item = data[index] || {};
+    const date = item.Date ? ` • ${escapeHtml(String(item.Date).slice(0, 10))}` : "";
+    return `
+      <button type="button" class="modalItem" onclick="applySearchFilter(${htmlJsString(item.id)})">
+        ${escapeHtml(item.Title || item.Vendor || "Untitled Transaction")} — ${Utils.money(item.Amount)}${date}
+      </button>
+    `;
+  }).join("");
+}
+
+function applySearchFilter(transactionId){
+  jumpToTransactionById(transactionId);
 }
 
 function clearSearchFilter(){
-activeSearchFilter=null;
-document.getElementById("clearSearchBtn").style.display="none";
-updateTotals();
-updateProgress();
-showCard();
+  const clearButton = document.getElementById("clearSearchBtn");
+  if(clearButton) clearButton.style.display = "none";
+  showToast("Search now jumps to a purchase and no longer changes your scope.");
 }
 
 /* ================= CREATE TRANSACTION ================= */
@@ -2319,12 +2376,10 @@ try {
   activeStartDateFilter = null;
   activeEndDateFilter = null;
   activeTransactionTypeFilter = "all";
-  activeSearchFilter = { id: insertedRow.id };
   showOnlyUncategorized = false;
 
   const newIndex = data.findIndex((row) => String(row?.id || "") === String(insertedRow.id));
   if(newIndex < 0){
-    activeSearchFilter = null;
     updateTotals();
     updateProgress();
     showCard();
@@ -2333,8 +2388,6 @@ try {
   }
 
   currentIndex = newIndex;
-  const clearBtn = document.getElementById("clearSearchBtn");
-  if(clearBtn) clearBtn.style.display = "block";
   const clearDateBtn = document.getElementById("clearDateBtn");
   if(clearDateBtn) clearDateBtn.style.display = "none";
   const transactionTypeInput = document.getElementById("transactionFilter");
@@ -2346,6 +2399,8 @@ try {
   updateTotals();
   updateProgress();
   showCard();
+  showAppView("review");
+  scrollTransactionCardIntoView();
   showToast("Transaction saved. It is ready for categorization and receipt attachment.");
 } finally {
   createTransactionInFlight = false;
@@ -2406,48 +2461,32 @@ function formatPendingReceiptAmountInput(value){
 }
 
 function openPendingReceiptsModal(options = {}){
-  modalTitle.innerText = "Receipt Inbox";
   const statusMessage = String(options.statusMessage || "").trim();
-  modalContent.innerHTML = `
-    <div class="pendingReceiptPanel">
-      ${statusMessage ? `<div class="pendingReceiptNotice">${escapeHtml(statusMessage)}</div>` : ""}
-      <section class="uiSection">
-        <div class="sectionLabel">Capture</div>
-        <div class="pendingReceiptForm">
-          <button type="button" class="pendingReceiptFileLabel" onclick="triggerReceiptFileInput('pendingReceiptFile')">📸 Receipt Photo or File</button>
-          <input id="pendingReceiptFile" class="receiptUploadInput" type="file" accept="image/*,.pdf,.heic,.heif,image/heic,image/heif" onchange="updatePendingReceiptFileStatus()">
-          <div id="pendingReceiptFileStatus" class="small pendingReceiptStatus">No file selected.</div>
-          <div class="pendingReceiptGrid">
-            <label>
-              Date
-              <input id="pendingReceiptDate" type="date">
-            </label>
-            <label>
-              Amount
-              <input id="pendingReceiptAmount" type="number" step="0.01" inputmode="decimal" placeholder="0.00">
-            </label>
-          </div>
-          <label>
-            Name / Merchant
-            <input id="pendingReceiptMerchant" type="text" autocomplete="organization">
-          </label>
-          <button id="pendingReceiptSaveBtn" class="category-btn" style="background:#7c3aed;margin-bottom:0;" onclick="savePendingReceipt()">Save Receipt</button>
-          <div id="pendingReceiptSaveStatus" class="small pendingReceiptStatus"></div>
-        </div>
-      </section>
+  showAppView("receipts");
+  const inlineContent = document.getElementById("pendingReceiptInlineContent");
+  if(!inlineContent){
+    showToast("Receipt capture is not available. Reload the app and try again.");
+    return;
+  }
 
-      <section class="uiSection">
-        <div class="sectionLabel">Pending</div>
-        <div id="pendingReceiptList" class="pendingReceiptList">
-          <div class="small">Loading receipts...</div>
-        </div>
-      </section>
-    </div>
-  `;
-  openModal();
   const dateInput = document.getElementById("pendingReceiptDate");
+  if(dateInput && !dateInput.value) dateInput.value = getTodayInputDate();
+  setPendingReceiptSaving(false, statusMessage);
+  window.requestAnimationFrame(() => {
+    inlineContent.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+}
+
+function resetPendingReceiptCaptureForm(){
+  const fileInput = document.getElementById("pendingReceiptFile");
+  const amountInput = document.getElementById("pendingReceiptAmount");
+  const merchantInput = document.getElementById("pendingReceiptMerchant");
+  const dateInput = document.getElementById("pendingReceiptDate");
+  if(fileInput) fileInput.value = "";
+  if(amountInput) amountInput.value = "";
+  if(merchantInput) merchantInput.value = "";
   if(dateInput) dateInput.value = getTodayInputDate();
-  renderPendingReceiptList();
+  updatePendingReceiptFileStatus();
 }
 
 function updatePendingReceiptFileStatus(){
@@ -2557,6 +2596,7 @@ async function savePendingReceipt(){
   if(matchResult.matched > 0){
     await loadTransactions({ skipAmazonAutoSync: true });
   }
+  resetPendingReceiptCaptureForm();
   openPendingReceiptsModal({
     statusMessage: matchResult.errors.length
       ? `Receipt saved. ${matchResult.matched} receipt${matchResult.matched === 1 ? "" : "s"} matched, but automatic matching needs another try.`
@@ -2596,6 +2636,13 @@ async function matchPendingReceiptsNow(options = {}){
   }
 }
 
+function getPendingReceiptAttachTargetLabel(item){
+  if(!item?.id) return "";
+  const name = String(item.Title || item.Vendor || "Untitled purchase").trim();
+  const date = item.Date ? String(item.Date).slice(0, 10) : "date unavailable";
+  return `${name} · ${date} · ${Utils.money(item.Amount)}`;
+}
+
 async function renderPendingReceiptList(){
   const list = document.getElementById("pendingReceiptList");
   if(!list) return;
@@ -2619,9 +2666,22 @@ async function renderPendingReceiptList(){
   }
 
   const currentItem = data[currentIndex] || {};
-  const canAttachToCurrent = !!currentItem.id && !currentItem.receipt_url;
+  const canAttachToCurrent = (
+    !!currentItem.id
+    && !currentItem.receipt_url
+    && currentItem.AccountingExcluded !== true
+  );
+  const attachTargetLabel = getPendingReceiptAttachTargetLabel(currentItem);
+  const reconciliationHoldNotice = currentItem.AccountingExcluded === true
+    ? `
+      <div class="sourceAccountingHoldCallout">
+        <strong>Receipt attachment is held for this Amazon item</strong>
+        <span>Finish Amazon/Plaid reconciliation first. The item remains available for categorization, but receipt verification cannot enter the accounting record while it is excluded.</span>
+      </div>
+    `
+    : "";
 
-  list.innerHTML = rows.map((row) => {
+  list.innerHTML = reconciliationHoldNotice + rows.map((row) => {
     const merchant = escapeHtml(row.merchant_name || "Unknown merchant");
     const merchantValue = escapeHtml(row.merchant_name || "");
     const date = escapeHtml(row.purchase_date || "No date");
@@ -2631,7 +2691,7 @@ async function renderPendingReceiptList(){
     const created = row.created_at ? new Date(row.created_at).toLocaleString() : "";
     const rowDomId = pendingReceiptElementId(row.id);
     const attachButton = canAttachToCurrent
-      ? `<button class="touchButton" style="background:#1565c0;color:white;" onclick="attachPendingReceiptToCurrentTransaction(${htmlJsString(row.id)})">Attach Current</button>`
+      ? `<button class="touchButton" style="background:#1565c0;color:white;" onclick="attachPendingReceiptToCurrentTransaction(${htmlJsString(row.id)}, ${htmlJsString(currentItem.id)})">Attach to ${escapeHtml(attachTargetLabel)}</button>`
       : "";
     return `
       <div class="pendingReceiptItem" id="pendingReceiptItem-${rowDomId}">
@@ -2753,10 +2813,13 @@ async function openPendingReceiptPreview(receiptUrl){
   await openReceiptViewerModal({ receipt_url: receiptUrl }, "pendingReceipts", "Pending Receipt");
 }
 
-async function attachPendingReceiptToCurrentTransaction(pendingReceiptId){
-  const item = data[currentIndex];
+async function attachPendingReceiptToCurrentTransaction(pendingReceiptId, targetTransactionId = ""){
+  const targetIndex = targetTransactionId
+    ? data.findIndex((row) => String(row?.id || "") === String(targetTransactionId))
+    : currentIndex;
+  const item = data[targetIndex];
   if(!item?.id){
-    alert("No transaction selected.");
+    alert("The selected target purchase is no longer available.");
     return;
   }
   if(item.receipt_url){
@@ -2799,9 +2862,9 @@ async function attachPendingReceiptToCurrentTransaction(pendingReceiptId){
   item.receipt_verified_by = "";
   item.ReceiptVerified = false;
   clearReceiptAnalysisCacheForTransaction(item.id);
-  showCard();
+  if(targetIndex === currentIndex) showCard();
   await renderPendingReceiptList();
-  showToast("Receipt attached. Review it, then mark it verified.");
+  showToast(`Receipt attached to ${getPendingReceiptAttachTargetLabel(item)}. Review it, then mark it verified.`);
   } finally {
     finishReceiptMutation(item, receiptMutationId);
   }
@@ -3774,82 +3837,53 @@ function toggleFilter(){
   showCard();
 }
 
+function isTransactionInActivePeriod(item){
+  if(!item) return false;
+  const sourceDate = item.Date ?? item.date;
+  const normalizedDate = sourceDate ? String(sourceDate).slice(0, 10) : "";
+
+  if(activeYearFilter){
+    if(!normalizedDate || normalizedDate.slice(0, 4) !== activeYearFilter) return false;
+  }
+  if(activeStartDateFilter && (!normalizedDate || normalizedDate < activeStartDateFilter)) return false;
+  if(activeEndDateFilter && (!normalizedDate || normalizedDate > activeEndDateFilter)) return false;
+  return true;
+}
+
+function getReportIndexes(){
+  return data
+    .map((_, index) => index)
+    .filter((index) => isTransactionInActivePeriod(data[index]));
+}
+
 function getVisibleIndexes(options = {}){
+  let filtered = getReportIndexes();
 
-let baseList;
+  if(showOnlyUncategorized){
+    filtered = filtered.filter((index) => !data[index]?.Category);
+  }
 
-if(!showOnlyUncategorized){
-baseList = data.map((_,i)=>i);
-}else{
-baseList = data.map((d,i)=>!d.Category?i:null).filter(i=>i!==null);
-}
+  if(!options.ignoreTransactionType && activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
+    filtered = filtered.filter(i=>{
+      const d = data[i];
+      const hasCategory = !!(d.Category && String(d.Category).trim());
+      const hasReceipt = !!d.receipt_url;
+      const readiness = getReadinessAssessment(d).state;
 
-let filtered = baseList;
+      if(activeTransactionTypeFilter === "uncategorized") return !hasCategory;
+      if(activeTransactionTypeFilter === "categorized") return hasCategory;
+      if(activeTransactionTypeFilter === "with_receipt") return !d.AccountingExcluded && hasReceipt;
+      if(activeTransactionTypeFilter === "without_receipt") return !d.AccountingExcluded && !hasReceipt;
+      if(activeTransactionTypeFilter === "receipt_unverified") return !d.AccountingExcluded && hasReceipt && !d.receipt_verified;
+      if(activeTransactionTypeFilter === "unreconciled_source") return d.AccountingExcluded === true;
+      if(["unprocessed", "draft_split", "needs_review", "export_ready"].includes(activeTransactionTypeFilter)){
+        return readiness === activeTransactionTypeFilter;
+      }
+      return true;
+    });
+  }
 
-if(activeYearFilter){
-  filtered = filtered.filter(i=>{
-    const d = data[i];
-    if(!d.Date) return false;
-
-    const year = d.Date ? d.Date.toString().slice(0,4) : null;
-    return year === activeYearFilter;
-  });
-}
-
-if(activeStartDateFilter || activeEndDateFilter){
-  filtered = filtered.filter(i=>{
-    const d = data[i];
-    if(!d.Date) return false;
-    const normalized = d.Date.toString().slice(0,10);
-    if(activeStartDateFilter && normalized < activeStartDateFilter) return false;
-    if(activeEndDateFilter && normalized > activeEndDateFilter) return false;
-    return true;
-  });
-}
-
-if(!options.ignoreTransactionType && activeTransactionTypeFilter && activeTransactionTypeFilter !== "all"){
-  filtered = filtered.filter(i=>{
-    const d = data[i];
-    const hasCategory = !!(d.Category && String(d.Category).trim());
-    const hasReceipt = !!d.receipt_url;
-    const readiness = getReadinessAssessment(d).state;
-
-    if(activeTransactionTypeFilter === "uncategorized") return !hasCategory;
-    if(activeTransactionTypeFilter === "categorized") return hasCategory;
-    if(activeTransactionTypeFilter === "with_receipt") return !d.AccountingExcluded && hasReceipt;
-    if(activeTransactionTypeFilter === "without_receipt") return !d.AccountingExcluded && !hasReceipt;
-    if(activeTransactionTypeFilter === "receipt_unverified") return !d.AccountingExcluded && hasReceipt && !d.receipt_verified;
-    if(activeTransactionTypeFilter === "unreconciled_source") return d.AccountingExcluded === true;
-    if(["unprocessed", "draft_split", "needs_review", "export_ready"].includes(activeTransactionTypeFilter)){
-      return readiness === activeTransactionTypeFilter;
-    }
-    return true;
-  });
-}
-
-if(!activeSearchFilter) return filtered;
-
-return filtered.filter(i=>{
-const d=data[i];
-
-if(activeSearchFilter.id != null){
-return String(d.id || "") === String(activeSearchFilter.id);
-}
-
-if(activeSearchFilter.index != null){
-return i === activeSearchFilter.index;
-}
-
-const vendorMatch =
-activeSearchFilter.vendor &&
-d.Vendor === activeSearchFilter.vendor;
-
-const amountMatch =
-activeSearchFilter.amount != null &&
-normalizeMoney(d.Amount) === activeSearchFilter.amount;
-
-return vendorMatch || amountMatch;
-});
+  return filtered;
 }
 
 /* Navigation */
@@ -6091,7 +6125,7 @@ function showCategoryBreakdown(categoryName){
   currentCategoryBreakdownName = categoryName;
   let html = "";
 
-  const visible = getVisibleIndexes();
+  const visible = getReportIndexes();
 
   visible.forEach(i => {
     const d = data[i];
@@ -6110,7 +6144,7 @@ function showCategoryBreakdown(categoryName){
         ? "Ready"
         : "Review";
       html += `
-        <button type="button" class="modalItem" onclick="jumpToItem(${i})">
+        <button type="button" class="modalItem" onclick="jumpToTransactionById(${htmlJsString(d.id)})">
           ${escapeHtml(d.Title || d.Vendor || "Untitled Transaction")}${escapeHtml(splitLabel)} — ${Utils.money(row.Amount)}
           <span class="small">${escapeHtml(readinessLabel)}</span>
         </button>
@@ -6160,7 +6194,7 @@ function toExportFileSlug(categoryName){
     .replace(/^-+|-+$/g, "") || "category";
 }
 
-function buildExportRows(indexes = getVisibleIndexes()){
+function buildExportRows(indexes = getReportIndexes()){
   const rows = [];
 
   indexes.forEach((index) => {
@@ -6406,7 +6440,9 @@ function buildAccountingExcludedReviewRows(indexes){
 }
 
 function buildUnlinkedSourceReceiptRows(){
-  return unlinkedSourceReceiptEvidence.map((row) => ({
+  return unlinkedSourceReceiptEvidence
+    .filter((row) => isTransactionInActivePeriod(row))
+    .map((row) => ({
     "Source Transaction ID": row.id || "",
     "Amazon Business Order ID": row.orderId || "",
     Date: toExcelDateValue(row.date),
@@ -6416,7 +6452,7 @@ function buildUnlinkedSourceReceiptRows(){
     "Verified On Bank Record": row.receipt_verified ? "Yes" : "No",
     "Verified At": row.receipt_verified_at ? toExcelDateValue(row.receipt_verified_at) : "",
     Status: "Preserved on hidden aggregate bank charge; not linked to or inherited by Amazon item records.",
-  }));
+    }));
 }
 
 function formatWorksheetNumbers(ws, amountColumnIndexes = []){
@@ -6495,26 +6531,57 @@ function exportCurrentCategoryBreakdown(){
   XLSX.writeFile(wb, filename, { cellDates: true });
 }
 
-function jumpToItem(index){
-
-// Clear search filter so the item is visible
-activeSearchFilter = null;
-const clearBtn = document.getElementById("clearSearchBtn");
-if(clearBtn) clearBtn.style.display = "none";
-
-// Ensure we are not restricted by Uncategorized filter
-if(showOnlyUncategorized && data[index].Category){
-showOnlyUncategorized = false;
-const toggleBtn = document.getElementById("filterToggle");
-if(toggleBtn) toggleBtn.innerText = "Show Only Uncategorized";
+function scrollTransactionCardIntoView(){
+  window.requestAnimationFrame(() => {
+    document.getElementById("transactionReviewPanel")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  });
 }
 
-currentIndex = index;
-closeModal();
-showCard();
+function getTransactionIndexById(transactionId){
+  const normalizedId = String(transactionId || "");
+  if(!normalizedId) return -1;
+  return data.findIndex((item) => String(item?.id || "") === normalizedId);
+}
 
-// Scroll to top for clarity (optional but helpful UX)
-window.scrollTo({ top: 0, behavior: "smooth" });
+function jumpToTransactionById(transactionId){
+  const targetIndex = getTransactionIndexById(transactionId);
+  if(targetIndex < 0){
+    showToast("That purchase changed while this list was open. Refresh and try again.");
+    return;
+  }
+  if(!getReportIndexes().includes(targetIndex)){
+    showToast("That purchase is outside the current book period.");
+    return;
+  }
+  jumpToItem(targetIndex);
+}
+
+function jumpToItem(index){
+  const targetIndex = Number(index);
+  if(!Number.isInteger(targetIndex) || !data[targetIndex]){
+    showToast("That purchase is no longer available. Refresh and try again.");
+    return;
+  }
+
+  showOnlyUncategorized = false;
+  activeTransactionTypeFilter = "all";
+  const transactionTypeInput = document.getElementById("transactionFilter");
+  if(transactionTypeInput) transactionTypeInput.value = "all";
+  const toggleBtn = document.getElementById("filterToggle");
+  if(toggleBtn) toggleBtn.innerText = "Show Only Uncategorized";
+  const clearSearchButton = document.getElementById("clearSearchBtn");
+  if(clearSearchButton) clearSearchButton.style.display = "none";
+
+  currentIndex = targetIndex;
+  if(AppState.isModalOpen) closeModal();
+  showAppView("review");
+  updateProgress();
+  showCard();
+  updateDateFilterSummary();
+  scrollTransactionCardIntoView();
 }
 
 /* Modal Controls */
@@ -6857,7 +6924,7 @@ function updateTotals(){
   // Build totals object dynamically from categories (stored in cents)
   categories.forEach(c => totalsObj[c.name] = 0);
 
-  const visible = getVisibleIndexes();
+  const visible = getReportIndexes();
 
   visible.forEach(i => {
 
@@ -6908,7 +6975,7 @@ function updateTotals(){
 
   const nonZeroCategories = Object.keys(totalsObj).filter((category) => totalsObj[category] !== 0);
   if(!nonZeroCategories.length){
-    totals.innerHTML = `<div class="emptyState">No transaction amounts in the current filter scope.</div>`;
+    totals.innerHTML = `<div class="emptyState">No transaction amounts in the current report period.</div>`;
     return;
   }
 
@@ -6929,6 +6996,14 @@ function updateTotals(){
 
 /* Progress */
 
+function isTransactionFullyCategorized(item){
+  if(!item) return false;
+  if(Array.isArray(item.Splits) && item.Splits.length){
+    return item.Splits.every((split) => Boolean(String(split?.Category || "").trim()));
+  }
+  return Boolean(String(item.Category || "").trim());
+}
+
 function updateProgress(){
   const visible = getVisibleIndexes();
   const rows = visible.map((index) => data[index]);
@@ -6942,14 +7017,12 @@ function updateProgress(){
   const accountingExcluded = summary?.accountingExcludedCount || 0;
   const accountingTotal = Math.max(0, total - accountingExcluded);
   const ready = summary?.counts?.export_ready || 0;
-  const categorized = summary
-    ? total - (summary.counts.unprocessed || 0)
-    : rows.filter((item) => item.Category).length;
+  const categorized = rows.filter(isTransactionFullyCategorized).length;
   const review = Math.max(0, accountingTotal - ready);
   const percent = accountingTotal ? Math.round((ready / accountingTotal) * 100) : 0;
   progressBar.style.width = `${percent}%`;
   progressBar.setAttribute("aria-valuenow", String(percent));
-  progressText.innerText = `${ready} of ${accountingTotal} accounting purchases export ready (${percent}%) • ${categorized} categorized • ${review} still needs work${accountingExcluded ? ` • ${accountingExcluded} awaiting reconciliation` : ""}`;
+  progressText.innerText = `${ready} of ${accountingTotal} accounting purchases export ready (${percent}%) • ${categorized} fully categorized • ${review} still needs work${accountingExcluded ? ` • ${accountingExcluded} awaiting reconciliation` : ""}`;
   updateReviewDashboard();
 }
 
@@ -6957,7 +7030,7 @@ function updateReviewDashboard(){
   const container = document.getElementById("reviewQueueSummary");
   if(!container || !Domain?.summarizeQueue) return;
 
-  const indexes = getVisibleIndexes({ ignoreTransactionType: true });
+  const indexes = getReportIndexes();
   const rows = indexes.map((index) => data[index]);
   const summary = Domain.summarizeQueue(rows, {
     requireReceipt: RECEIPT_VERIFICATION_REQUIRED_FOR_EXPORT,
@@ -6967,31 +7040,43 @@ function updateReviewDashboard(){
     !item.AccountingExcluded && item.receipt_url && !item.receipt_verified
   ).length;
   const inventoryAmount = Domain.centsToAmount(summary.treatmentTotalsCents.inventory_asset_until_sold || 0);
-  const buttons = [
-    ["uncategorized", "Uncategorized", summary.counts.unprocessed],
-    ["draft_split", "Draft splits", summary.counts.draft_split],
+  const primaryButtons = [
     ["needs_review", "Needs review", summary.counts.needs_review],
-    ["unreconciled_source", "Unreconciled Amazon", summary.accountingExcludedCount],
     ["without_receipt", "Missing receipts", summary.receiptMissingCount],
-    ["receipt_unverified", "Unverified receipts", unverifiedReceipts],
     ["export_ready", "Export ready", summary.counts.export_ready],
   ];
+  const secondaryButtons = [
+    ["uncategorized", "Uncategorized", summary.counts.unprocessed],
+    ["draft_split", "Draft splits", summary.counts.draft_split],
+    ["unreconciled_source", "Unreconciled Amazon", summary.accountingExcludedCount],
+    ["receipt_unverified", "Unverified receipts", unverifiedReceipts],
+  ];
+  const renderQueueButton = ([filter, label, count]) => `
+    <button type="button" class="queueSummaryButton ${activeTransactionTypeFilter === filter ? "active" : ""}" aria-pressed="${activeTransactionTypeFilter === filter}" onclick="setReviewQueueFilter('${filter}')">
+      <strong>${count}</strong><span>${escapeHtml(label)}</span>
+    </button>
+  `;
+  const secondaryFilterIsActive = secondaryButtons.some(
+    ([filter]) => activeTransactionTypeFilter === filter,
+  );
 
   container.innerHTML = `
     <div class="queueSummaryHeader">
       <div>
-        <span class="sectionLabel">Current date/search scope</span>
+        <span class="sectionLabel">Current review period</span>
         <strong>${summary.totalCount} purchases</strong>
       </div>
       ${activeTransactionTypeFilter !== "all" ? `<button type="button" class="clearQueueFilter" onclick="setReviewQueueFilter('all')">Clear queue filter</button>` : ""}
     </div>
     <div class="queueSummaryGrid">
-      ${buttons.map(([filter, label, count]) => `
-        <button type="button" class="queueSummaryButton ${activeTransactionTypeFilter === filter ? "active" : ""}" aria-pressed="${activeTransactionTypeFilter === filter}" onclick="setReviewQueueFilter('${filter}')">
-          <strong>${count}</strong><span>${escapeHtml(label)}</span>
-        </button>
-      `).join("")}
+      ${primaryButtons.map(renderQueueButton).join("")}
     </div>
+    <details class="queueStatusDetails"${secondaryFilterIsActive ? " open" : ""}>
+      <summary class="queueStatusSummary">More queue statuses</summary>
+      <div class="queueSummaryGrid secondaryQueueSummaryGrid">
+        ${secondaryButtons.map(renderQueueButton).join("")}
+      </div>
+    </details>
     <div class="inventoryCogsCallout">
       <strong>${Utils.money(inventoryAmount)} inventory / COGS inputs</strong>
       <span>Held out of current expenses. Final COGS still requires beginning inventory, ending inventory, and the applicable accounting method.</span>
@@ -7014,7 +7099,6 @@ function setReviewQueueFilter(filter){
     select.value = "all";
   }
   currentIndex = getVisibleIndexes()[0] ?? 0;
-  updateTotals();
   updateProgress();
   showCard();
   updateDateFilterSummary();
@@ -7109,9 +7193,9 @@ function exportExcel(){
     showToast("Readiness rules are unavailable. Reload before exporting.");
     return;
   }
-  const indexes = getVisibleIndexes();
+  const indexes = getReportIndexes();
   if(!indexes.length){
-    showToast("There are no transactions in the current export scope.");
+    showToast("There are no transactions in the current report period.");
     return;
   }
 
@@ -7127,7 +7211,7 @@ function exportExcel(){
   modalTitle.innerText = "Export Preflight";
   modalContent.innerHTML = `
     <div class="exportPreflight">
-      <p><strong>${summary.totalCount}</strong> purchases are in the current filter scope.</p>
+      <p><strong>${summary.totalCount}</strong> purchases are in the current report period.</p>
       <div class="exportPreflightGrid">
         <div><strong>${ready}</strong><span>Export ready</span></div>
         <div><strong>${notReady}</strong><span>Still needs work</span></div>
@@ -7155,7 +7239,7 @@ function exportExcel(){
 }
 
 function confirmExportExcel(mode = "scope"){
-  const indexes = getVisibleIndexes().filter((index) =>
+  const indexes = getReportIndexes().filter((index) =>
     mode !== "ready" || getReadinessAssessment(data[index]).state === "export_ready"
   );
   const accountingIndexes = indexes.filter((index) => data[index]?.AccountingExcluded !== true);
@@ -7235,7 +7319,7 @@ announceStatus(`Exported ${accountingIndexes.length} accounting purchase${accoun
 function buildQaReviewRows(){
   const rows = [];
 
-  getVisibleIndexes().forEach((index) => {
+  getReportIndexes().forEach((index) => {
     const item = data[index];
     const assessment = getReadinessAssessment(item);
     const issues = [...(assessment.reasons || [])];
@@ -7249,6 +7333,7 @@ function buildQaReviewRows(){
 
     rows.push({
       index,
+      transactionId: item.id,
       issue: uniqueIssues.join(" • "),
       issueCount: uniqueIssues.length,
       vendor: item.Vendor || item.Title || "",
@@ -7277,10 +7362,10 @@ function openQaReviewModal(){
 
   modalContent.innerHTML = `
     <div style="padding:10px;" class="small">
-      Reviewing <strong>${rows.length}</strong> transaction${rows.length === 1 ? "" : "s"} within the current filter scope.
+      Reviewing <strong>${rows.length}</strong> transaction${rows.length === 1 ? "" : "s"} within the current report period.
     </div>
     ${rows.map((row) => `
-    <button type="button" class="modalItem" onclick="jumpToItem(${row.index})">
+    <button type="button" class="modalItem" onclick="jumpToTransactionById(${htmlJsString(row.transactionId)})">
       <strong>${escapeHtml(row.issue)}</strong><br>
       ${row.date ? `<span class="small">${escapeHtml(row.date)}</span><br>` : ""}
       ${escapeHtml(row.vendor)}<br>

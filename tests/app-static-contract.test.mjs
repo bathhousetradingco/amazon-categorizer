@@ -25,6 +25,14 @@ const supabaseWorkflow = readFileSync(
   "utf8"
 );
 
+function sourceSection(source, startMarker, endMarker) {
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  assert.notEqual(start, -1, `Missing source marker: ${startMarker}`);
+  assert.notEqual(end, -1, `Missing source marker: ${endMarker}`);
+  return source.slice(start, end);
+}
+
 test("inventory categories are explicit COGS inputs rather than current expenses", () => {
   assert.match(appJs, /name:"Inventory - Raw Materials",\s*class:"inventory"/);
   assert.match(appJs, /name:"Inventory - Packaging",\s*class:"inventory"/);
@@ -318,4 +326,207 @@ test("receipt analysis stays bound to its originating transaction", () => {
   assert.match(appJs, /data\[currentIndex\] === item/);
   assert.match(appJs, /isDetectedReceiptContextCurrent/);
   assert.match(appJs, /getAssignedReceiptDiscount\(parsedItems\)/);
+});
+
+test("search is find-and-jump navigation and never becomes report scope", () => {
+  assert.doesNotMatch(appJs, /activeSearchFilter/);
+
+  const searchSection = sourceSection(
+    appJs,
+    "function updateSearchResults()",
+    "/* ================= CREATE TRANSACTION ================= */",
+  );
+  assert.match(searchSection, /const matches = getReportIndexes\(\)\.filter/);
+  assert.match(searchSection, /applySearchFilter\(\$\{htmlJsString\(item\.id\)\}\)/);
+  assert.match(
+    searchSection,
+    /function applySearchFilter\(transactionId\)[\s\S]*jumpToTransactionById\(transactionId\)/,
+  );
+  assert.doesNotMatch(searchSection, /applySearchFilter\(\$\{index\}\)/);
+  assert.doesNotMatch(searchSection, /updateTotals\(/);
+  assert.doesNotMatch(searchSection, /updateProgress\(/);
+
+  const jumpSection = sourceSection(
+    appJs,
+    "function scrollTransactionCardIntoView()",
+    "/* Modal Controls */",
+  );
+  assert.match(jumpSection, /function getTransactionIndexById\(transactionId\)/);
+  assert.match(jumpSection, /data\.findIndex/);
+  assert.match(jumpSection, /function jumpToTransactionById\(transactionId\)/);
+  assert.match(jumpSection, /getReportIndexes\(\)\.includes\(targetIndex\)/);
+  assert.match(jumpSection, /showAppView\("review"\)/);
+  assert.match(jumpSection, /scrollTransactionCardIntoView\(\)/);
+  assert.match(jumpSection, /transactionReviewPanel/);
+  assert.doesNotMatch(jumpSection, /window\.scrollTo\(\{\s*top:\s*0/);
+});
+
+test("reports use period-only indexes while queue status remains Review-only", () => {
+  const reportIndexesSection = sourceSection(
+    appJs,
+    "function getReportIndexes()",
+    "function getVisibleIndexes(options = {})",
+  );
+  assert.match(reportIndexesSection, /isTransactionInActivePeriod/);
+  assert.doesNotMatch(reportIndexesSection, /activeTransactionTypeFilter/);
+  assert.doesNotMatch(reportIndexesSection, /showOnlyUncategorized/);
+
+  const visibleIndexesSection = sourceSection(
+    appJs,
+    "function getVisibleIndexes(options = {})",
+    "/* Navigation */",
+  );
+  assert.match(visibleIndexesSection, /let filtered = getReportIndexes\(\)/);
+  assert.match(visibleIndexesSection, /activeTransactionTypeFilter/);
+
+  const totalsSection = sourceSection(appJs, "function updateTotals()", "/* Progress */");
+  const breakdownSection = sourceSection(
+    appJs,
+    "function showCategoryBreakdown(categoryName)",
+    "function toExcelDateValue(value)",
+  );
+  const exportSection = sourceSection(appJs, "function exportExcel()", "function buildQaReviewRows()");
+  const qaSection = sourceSection(appJs, "function buildQaReviewRows()", "function openQaReviewModal()");
+  const queueFilterSection = sourceSection(
+    appJs,
+    "function setReviewQueueFilter(filter)",
+    "/* Export */",
+  );
+
+  assert.match(totalsSection, /const visible = getReportIndexes\(\)/);
+  assert.match(breakdownSection, /const visible = getReportIndexes\(\)/);
+  assert.match(exportSection, /const indexes = getReportIndexes\(\)/);
+  assert.match(exportSection, /function confirmExportExcel[\s\S]*getReportIndexes\(\)\.filter/);
+  assert.match(qaSection, /getReportIndexes\(\)\.forEach/);
+  assert.doesNotMatch(queueFilterSection, /updateTotals\(/);
+  assert.match(appJs, /Review queue filters do not change reports/);
+});
+
+test("receipt capture is inline and manual attachment names and binds its target", () => {
+  const openInboxSection = sourceSection(
+    appJs,
+    "function openPendingReceiptsModal(options = {})",
+    "function resetPendingReceiptCaptureForm()",
+  );
+  assert.match(openInboxSection, /showAppView\("receipts"\)/);
+  assert.match(openInboxSection, /pendingReceiptInlineContent/);
+  assert.doesNotMatch(openInboxSection, /modalContent\.innerHTML/);
+  assert.doesNotMatch(openInboxSection, /openModal\(/);
+
+  const receiptListSection = sourceSection(
+    appJs,
+    "async function renderPendingReceiptList()",
+    "function openPendingReceiptEdit",
+  );
+  assert.match(receiptListSection, /Attach to \$\{escapeHtml\(attachTargetLabel\)\}/);
+  assert.match(receiptListSection, /currentItem\.id/);
+  assert.match(receiptListSection, /currentItem\.AccountingExcluded !== true/);
+  assert.match(receiptListSection, /Receipt attachment is held for this Amazon item/);
+
+  const attachSection = sourceSection(
+    appJs,
+    "async function attachPendingReceiptToCurrentTransaction",
+    "async function deletePendingReceipt",
+  );
+  assert.match(attachSection, /targetTransactionId/);
+  assert.match(attachSection, /data\.findIndex/);
+  assert.match(attachSection, /p_transaction_id: item\.id/);
+});
+
+test("the iPhone shell exposes direct receipt, report-scope, and bottom-navigation hooks", () => {
+  assert.match(indexHtml, /viewport-fit=cover/);
+  assert.match(indexHtml, /class="appTabs mobileBottomNav"/);
+  assert.match(indexHtml, /id="pendingReceiptInlineContent"/);
+  assert.match(indexHtml, /id="pendingReceiptFile"[^>]+capture="environment"/);
+  assert.match(indexHtml, /id="pendingReceiptList"/);
+  assert.match(indexHtml, /id="reportScopeSummary"/);
+  assert.match(
+    appJs,
+    /if\(requested === "receipts"\)\{[\s\S]*pendingReceiptDate[\s\S]*getTodayInputDate\(\)/,
+  );
+  assert.match(indexHtml, /class="reportScopeEditBtn" onclick="openDateFilterModal\(\)"/);
+  assert.doesNotMatch(indexHtml, /reportScopeEditBtn"[^>]+showAppView\('review'\)/);
+  assert.match(appJs, /modalTitle\.innerText = "Book Period"/);
+  assert.doesNotMatch(appJs, /current filter scope/i);
+});
+
+test("scope summaries preserve nested controls and secondary queue states stay discoverable", () => {
+  const scopeSummarySection = sourceSection(
+    appJs,
+    "function setScopeSummaryText(container, text)",
+    "function updateDateFilterSummary()",
+  );
+  assert.match(scopeSummarySection, /if\(!container\.children\.length\)/);
+  assert.match(scopeSummarySection, /document\.createElement\("span"\)/);
+  assert.match(scopeSummarySection, /container\.prepend\(textTarget\)/);
+  assert.doesNotMatch(scopeSummarySection, /reviewSummary\.(?:innerText|textContent)\s*=/);
+  assert.match(scopeSummarySection, /AccountingExcluded !== true/);
+  assert.match(scopeSummarySection, /reconciliation hold/);
+  assert.match(scopeSummarySection, /excluded from totals/);
+
+  const dashboardSection = sourceSection(
+    appJs,
+    "function updateReviewDashboard()",
+    "function setReviewQueueFilter(filter)",
+  );
+  assert.match(
+    dashboardSection,
+    /const primaryButtons = \[\s*\["needs_review"[\s\S]*\["without_receipt"[\s\S]*\["export_ready"/,
+  );
+  assert.match(
+    dashboardSection,
+    /const secondaryButtons = \[\s*\["uncategorized"[\s\S]*\["draft_split"[\s\S]*\["unreconciled_source"[\s\S]*\["receipt_unverified"/,
+  );
+  assert.match(dashboardSection, /<details class="queueStatusDetails"/);
+  assert.match(dashboardSection, /<summary class="queueStatusSummary">More queue statuses<\/summary>/);
+  assert.match(dashboardSection, /secondaryFilterIsActive \? " open" : ""/);
+  assert.match(dashboardSection, /inventoryCogsCallout/);
+  assert.match(dashboardSection, /sourceAccountingHoldCallout/);
+});
+
+test("reloads refresh scope, drill-downs stay ID-bound, and progress counts actual categories", () => {
+  const loadSection = sourceSection(
+    appJs,
+    "async function loadTransactions(options = {})",
+    "/* ================= SUPABASE ================= */",
+  );
+  assert.match(
+    loadSection,
+    /updateProgress\(\);\s*showCard\(\);\s*updateDateFilterSummary\(\);/,
+  );
+
+  const breakdownSection = sourceSection(
+    appJs,
+    "function showCategoryBreakdown(categoryName)",
+    "function toExcelDateValue(value)",
+  );
+  assert.match(
+    breakdownSection,
+    /jumpToTransactionById\(\$\{htmlJsString\(d\.id\)\}\)/,
+  );
+  assert.doesNotMatch(breakdownSection, /onclick="jumpToItem\(\$\{i\}\)"/);
+
+  const qaSection = sourceSection(
+    appJs,
+    "function buildQaReviewRows()",
+    "async function connectBank()",
+  );
+  assert.match(qaSection, /transactionId: item\.id/);
+  assert.match(
+    qaSection,
+    /jumpToTransactionById\(\$\{htmlJsString\(row\.transactionId\)\}\)/,
+  );
+
+  const progressSection = sourceSection(
+    appJs,
+    "function isTransactionFullyCategorized(item)",
+    "function updateReviewDashboard()",
+  );
+  assert.match(progressSection, /item\.Splits\.every/);
+  assert.match(progressSection, /rows\.filter\(isTransactionFullyCategorized\)\.length/);
+  assert.match(progressSection, /fully categorized/);
+  assert.doesNotMatch(
+    progressSection,
+    /total - \(summary\.counts\.unprocessed \|\| 0\)/,
+  );
 });
