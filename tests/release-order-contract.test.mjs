@@ -47,6 +47,34 @@ test("first production release defers incompatible revocations until Pages succe
   );
 });
 
+test("production release safely normalizes each database connection secret", () => {
+  const compatibility = workflow.indexOf(
+    "Apply backward-compatible database phase",
+  );
+  const normalizations = workflow.match(
+    /database_url="\$\{database_url#"\$\{database_url%%\[!\[:space:\]\]\*\}"\}"/g,
+  ) || [];
+  const trailingTrims = workflow.match(
+    /database_url="\$\{database_url%"\$\{database_url##\*\[!\[:space:\]\]\}"\}"/g,
+  ) || [];
+  const masks = workflow.match(/::add-mask::%s/g) || [];
+  const secretReferences = workflow.match(
+    /\$\{\{ secrets\.SUPABASE_DB_URL \}\}/g,
+  ) || [];
+  const normalizedCliArguments = workflow.match(
+    /--db-url "\$database_url"/g,
+  ) || [];
+
+  assert.ok(compatibility >= 0);
+  assert.equal(normalizations.length, 2);
+  assert.equal(trailingTrims.length, 2);
+  assert.match(workflow, /contains an embedded line break/);
+  assert.equal(masks.length, 2);
+  assert.equal(secretReferences.length, 2);
+  assert.equal(normalizedCliArguments.length, 3);
+  assert.doesNotMatch(workflow, /--db-url "\$SUPABASE_DB_URL"/);
+});
+
 test("compatibility migrations do not remove operations used by the old browser", () => {
   assert.doesNotMatch(
     receiptPathMigration,

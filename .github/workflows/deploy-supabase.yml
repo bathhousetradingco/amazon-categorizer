@@ -52,14 +52,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${SUPABASE_DB_URL:-}" ]; then
+          database_url="${SUPABASE_DB_URL:-}"
+          database_url="${database_url#"${database_url%%[![:space:]]*}"}"
+          database_url="${database_url%"${database_url##*[![:space:]]}"}"
+          if [ -z "$database_url" ]; then
             echo "::error::SUPABASE_DB_URL is required for production deployments; refusing to deploy functions without applying migrations."
             exit 1
           fi
+          if [[ "$database_url" == *$'\n'* || "$database_url" == *$'\r'* ]]; then
+            echo "::error::SUPABASE_DB_URL contains an embedded line break; update the secret with one connection URI."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$database_url"
 
           lockdown_version="202607250010"
           lockdown_file="supabase/migrations/${lockdown_version}_post_frontend_lockdown.sql"
-          migration_state="$(supabase migration list --db-url "$SUPABASE_DB_URL")"
+          migration_state="$(supabase migration list --db-url "$database_url")"
 
           if printf '%s\n' "$migration_state" \
             | node scripts/remote-migration-recorded.mjs "$lockdown_version"
@@ -74,7 +82,7 @@ jobs:
             echo "Deferring first-time privilege lockdown until the compatible browser is live."
           fi
 
-          supabase db push --db-url "$SUPABASE_DB_URL" --yes
+          supabase db push --db-url "$database_url" --yes
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
 
@@ -135,8 +143,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          database_url="${SUPABASE_DB_URL:-}"
+          database_url="${database_url#"${database_url%%[![:space:]]*}"}"
+          database_url="${database_url%"${database_url##*[![:space:]]}"}"
+          if [ -z "$database_url" ]; then
+            echo "::error::SUPABASE_DB_URL is required for the post-frontend privilege lockdown."
+            exit 1
+          fi
+          if [[ "$database_url" == *$'\n'* || "$database_url" == *$'\r'* ]]; then
+            echo "::error::SUPABASE_DB_URL contains an embedded line break; update the secret with one connection URI."
+            exit 1
+          fi
+          printf '::add-mask::%s\n' "$database_url"
+
           lockdown_file="202607250010_post_frontend_lockdown.sql"
           mv "${RUNNER_TEMP}/deferred-migrations/${lockdown_file}" "supabase/migrations/${lockdown_file}"
-          supabase db push --db-url "$SUPABASE_DB_URL" --yes
+          supabase db push --db-url "$database_url" --yes
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
