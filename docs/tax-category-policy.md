@@ -103,20 +103,24 @@ category; it is used only for sync range, source matching, filtering, and the
 book-year suggestion described below.
 
 When a finalized Amazon order matches an aggregate bank charge, the Amazon
-lines remain visible and the Plaid charge becomes a hidden audit row. Any
-amount difference is represented by a signed review row so the visible
-accounting amount can reconcile without collapsing the items into one dated
-charge.
+lines remain visible and the Plaid charge is retained as an audit-only record,
+not deleted or counted a second time. The browser exposes retained
+Amazon-related Plaid history through **Amazon Bank Audit**. Because that history
+can contain an older reconciliation candidate, it does not claim that every
+listed bank row is the current active match. Any amount difference is
+represented by a signed review row so the visible accounting amount can
+reconcile without collapsing the items into one dated charge.
 
 With Plaid connected, unmatched Amazon lines remain visible in the
-`Unreconciled Amazon Items` queue but are accounting-excluded. Staff may
+`Waiting for Bank Match` queue but are accounting-excluded. Staff may
 categorize them in advance, but they do not enter dashboard dollars, tax
 summaries, inventory inputs, COGS calculations, or ready-only export until a
 confident reconciliation activates them. Full-scope export lists them only in
 `Review Items` with their accounting-excluded status.
 
-A receipt attached directly to a hidden bank aggregate is preserved as
-unlinked source evidence and appears in the Receipts view and full-scope
+A receipt attached directly to an audit-only bank aggregate is preserved as
+unlinked source evidence and appears under **Bank receipts needing item
+assignment** and in the full-scope
 `Unlinked Receipts` worksheet. It does not verify any Amazon line and is not
 inherited by those lines. Inbox-originated evidence is instead returned to
 Pending so it can be matched to the correct item-level support.

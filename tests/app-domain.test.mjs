@@ -396,7 +396,7 @@ test("unreconciled source items remain categorizable but outside accounting", ()
     requireReceiptVerification: true,
   });
   assert.equal(assessment.state, READINESS_STATES.NEEDS_REVIEW);
-  assert.match(assessment.reasons.join(" "), /excluded from accounting/i);
+  assert.match(assessment.reasons.join(" "), /waiting for its bank match/i);
 
   const summary = summarizeQueue([stagedItem]);
   assert.equal(summary.totalCount, 1);

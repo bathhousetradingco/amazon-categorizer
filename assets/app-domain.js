@@ -431,7 +431,7 @@
     let balance = null;
     let treatments = [];
     const accountingExclusionReason = isAccountingExcluded(transaction)
-      ? "Source item is visible for categorization but excluded from accounting until reconciliation is complete."
+      ? "Amazon item is waiting for its bank match and is not yet included in accounting totals."
       : "";
 
     if (isSplit) {

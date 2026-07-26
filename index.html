@@ -7,13 +7,13 @@
 <title>Bathhouse Categorizer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%9B%81%3C/text%3E%3C/svg%3E">
 
-<link rel="stylesheet" href="assets/app.css?v=20260725-original-ui">
+<link rel="stylesheet" href="assets/app.css?v=20260726-accounting-clarity">
 <script defer src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.8" integrity="sha384-Tve8O+C6PBzsIMK/IRCwHbi8fyEzXIlIs6OfVBZHubplwYhaQF/4Mzxqgg+pp/oy" crossorigin="anonymous"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js" integrity="sha384-D/t0ZMqQW31H3az8ktEiNb39wyKnS82iFY52QPACM+IjKW3jDUhyIgh2PApRqJZs" crossorigin="anonymous"></script>
 <script defer src="https://cdn.sheetjs.com/xlsx-0.20.0/package/dist/xlsx.full.min.js" integrity="sha384-7hwyYzxURfZMLwHgvEKrYEmM5tX+1DVWK5iDR4R69bOQeY90Q8B8n9Cobuyqybhw" crossorigin="anonymous"></script>
-<script defer src="assets/app-domain.js?v=20260725-original-ui"></script>
-<script defer src="assets/app.js?v=20260725-original-ui"></script>
+<script defer src="assets/app-domain.js?v=20260726-accounting-clarity"></script>
+<script defer src="assets/app.js?v=20260726-accounting-clarity"></script>
 </head>
 
 <body>
@@ -88,6 +88,7 @@
               </details>
 
               <button class="category-btn amazonSyncBtn legacyAmazonSyncButton" type="button" onclick="syncAmazonBusiness()">Sync Amazon Business</button>
+              <button id="amazonBankAuditBtn" class="category-btn amazonBankAuditBtn" type="button" onclick="openAmazonBankAuditModal()">🧾 Amazon Bank Audit</button>
 
               <div class="legacyAccountActions">
                 <span id="authenticatedUser" class="small">Signed in</span>
@@ -107,7 +108,7 @@
                   <option value="categorized">Show Only Categorized</option>
                   <option value="draft_split">Draft Splits</option>
                   <option value="needs_review">Needs Review</option>
-                  <option value="unreconciled_source">Unreconciled Amazon Items</option>
+                  <option value="unreconciled_source">Waiting for Bank Match</option>
                   <option value="export_ready">Export Ready</option>
                   <option value="with_receipt">Transactions with Receipt</option>
                   <option value="without_receipt">Transactions without Receipt</option>

@@ -3622,7 +3622,7 @@ margin-top:8px;
 }
 
 .legacyAmazonSyncButton {
-  margin-bottom: 0 !important;
+  margin-bottom: 8px !important;
   background: #92400e;
 }
 
@@ -3871,6 +3871,182 @@ margin-top:8px;
   color: #fff;
 }
 
+.amazonBankAuditBtn {
+  background: #475569;
+  margin-bottom: 0 !important;
+}
+
+.totalsGroup {
+  margin-top: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.totalsGroup.expense {
+  border-color: #bfdbfe;
+}
+
+.totalsGroup.inventory {
+  border-color: #99f6e4;
+}
+
+.totalsGroup.review {
+  border-color: #fde68a;
+}
+
+.totalsGroupHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 11px;
+  background: #f8fafc;
+  color: var(--text);
+}
+
+.totalsGroup.expense .totalsGroupHeader {
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+
+.totalsGroup.inventory .totalsGroupHeader {
+  background: #f0fdfa;
+  color: #115e59;
+}
+
+.totalsGroup.review .totalsGroupHeader {
+  background: #fffbeb;
+  color: #92400e;
+}
+
+.totalsGroupHeader > span {
+  min-width: 0;
+}
+
+.totalsGroupHeader small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.totalsGroupHeader > strong {
+  flex: 0 0 auto;
+  font-size: 14px;
+}
+
+.totalsGroupRows {
+  padding: 0 10px;
+}
+
+.totalsGroupRows .totalRow:last-child {
+  border-bottom: 0;
+}
+
+.amazonSyncResult,
+.amazonAuditIntro,
+.amazonAuditList {
+  display: grid;
+  gap: 10px;
+}
+
+.amazonSyncResult {
+  padding: 10px;
+}
+
+.amazonSyncOutcomeGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.amazonSyncOutcomeGrid > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 7px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #f8fafc;
+  text-align: center;
+}
+
+.amazonSyncOutcomeGrid strong {
+  color: var(--brand-strong);
+  font-size: 18px;
+}
+
+.amazonSyncOutcomeGrid span {
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.amazonAuditIntro {
+  padding: 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+
+.amazonAuditIntro.compact {
+  padding: 10px;
+}
+
+.amazonAuditIntro p {
+  margin: 0;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.amazonAuditRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.amazonAuditRow:last-child {
+  border-bottom: 0;
+}
+
+.amazonAuditRow > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.amazonAuditRow .compactActionBtn {
+  flex: 0 0 auto;
+}
+
+.amazonAuditState {
+  margin-top: 4px;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.amazonAuditState.retained {
+  color: #166534;
+}
+
+.amazonAuditState.legacy {
+  color: #92400e;
+}
+
+.amazonSyncTechnicalDetails {
+  margin-top: 0;
+}
+
 @media (min-width: 900px) {
   .legacyAppShell .appGrid {
     grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
@@ -3914,5 +4090,31 @@ margin-top:8px;
 
   .amazonRangeDetails .sourceRangeFields {
     grid-template-columns: 1fr;
+  }
+
+  .amazonAuditRow {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .amazonAuditRow .compactActionBtn {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .amazonSyncOutcomeGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .amazonSyncOutcomeGrid > div:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .amazonSyncOutcomeGrid span {
+    font-size: 12px;
   }
 }

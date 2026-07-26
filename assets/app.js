@@ -675,16 +675,16 @@ function renderUnlinkedSourceReceiptEvidence(){
   panel.innerHTML = `
     <details class="namedDisclosure unlinkedSourceReceiptDisclosure">
       <summary>
-        <span>Preserved bank receipt evidence</span>
+        <span>Bank receipts needing item assignment</span>
         <span class="disclosureMeta">${unlinkedSourceReceiptEvidence.length} to review</span>
       </summary>
       <div class="disclosureBody">
-        <p class="small">These receipts stay on hidden aggregate bank charges for reference. They do not verify any Amazon item; attach the correct support to the item-level purchase.</p>
+        <p class="small">These receipts remain attached to Amazon-related bank audit records. They do not verify an individual Amazon item until you attach the correct receipt to that item.</p>
         <div class="unlinkedSourceReceiptList">
           ${unlinkedSourceReceiptEvidence.map((row, index) => `
             <button type="button" class="modalItem" onclick="viewUnlinkedSourceReceipt(${index})">
               <strong>${escapeHtml(row.orderId ? `Amazon order ${row.orderId}` : row.merchant)}</strong><br>
-              <span class="small">${escapeHtml(String(row.date || "").slice(0, 10))} • ${Utils.money(row.amount)} • ${row.receipt_verified ? "verified on bank record only" : "unverified bank receipt"}</span>
+              <span class="small">${escapeHtml(String(row.date || "").slice(0, 10))} • ${Utils.money(row.amount)} • ${row.receipt_verified ? "verified on bank audit record only" : "unverified bank receipt"}</span>
             </button>
           `).join("")}
         </div>
@@ -696,15 +696,92 @@ function renderUnlinkedSourceReceiptEvidence(){
 async function viewUnlinkedSourceReceipt(index){
   const evidence = unlinkedSourceReceiptEvidence[Number(index)];
   if(!evidence?.receipt_url){
-    showToast("That preserved receipt is no longer available. Sync and reload before trying again.");
+    showToast("That bank receipt is no longer available. Sync and reload before trying again.");
     return;
   }
   await openReceiptViewerModal(
     evidence,
     "",
     evidence.orderId
-      ? `Preserved Receipt - Amazon Order ${evidence.orderId}`
-      : "Preserved Bank Receipt",
+      ? `Bank Receipt - Amazon Order ${evidence.orderId}`
+      : "Bank Receipt",
+  );
+}
+
+function getAmazonBankAuditRowsInPeriod(){
+  return amazonBankAuditRows
+    .filter((row) => isTransactionInActivePeriod(row))
+    .sort((left, right) =>
+      String(right.Date || "").localeCompare(String(left.Date || ""))
+      || String(right.matchedAt || "").localeCompare(String(left.matchedAt || ""))
+    );
+}
+
+function updateAmazonBankAuditButton(){
+  const button = document.getElementById("amazonBankAuditBtn");
+  if(!button) return;
+  const count = getAmazonBankAuditRowsInPeriod().length;
+  button.innerText = count
+    ? `🧾 Amazon Bank Audit (${count})`
+    : "🧾 Amazon Bank Audit";
+  button.setAttribute(
+    "aria-label",
+    count
+      ? `Amazon bank audit, ${count} bank payment record${count === 1 ? "" : "s"} in this period`
+      : "Amazon bank audit, no Amazon bank payment records in this period",
+  );
+}
+
+function openAmazonBankAuditModal(){
+  const rows = getAmazonBankAuditRowsInPeriod();
+  modalTitle.innerText = "Amazon Bank Audit";
+  modalContent.innerHTML = `
+    <div class="amazonAuditIntro">
+      <strong>Amazon-related bank payments are saved, not deleted.</strong>
+      <p>This is retained bank audit history, which can include an older reconciliation candidate. Amazon items remain the accounting records you categorize, and nothing listed here is counted separately. The selected book period is applied to the bank-payment date, which may differ from the Amazon item date.</p>
+    </div>
+    ${rows.length ? `
+      <div class="amazonAuditList">
+        ${rows.map((row) => `
+          <div class="amazonAuditRow">
+            <div>
+              <strong>${escapeHtml(row.merchant)}</strong>
+              <div class="small">${escapeHtml(String(row.Date || "").slice(0, 10))} • ${Utils.money(row.amount)}${row.orderId ? ` • Amazon order ${escapeHtml(row.orderId)}` : ""}</div>
+              <div class="amazonAuditState ${row.hasOrderReference ? "retained" : "legacy"}">${row.hasOrderReference ? "Retained after Amazon reconciliation • audit only" : "Legacy audit record • not counted"}</div>
+            </div>
+            ${row.receipt_url ? `
+              <button type="button" class="compactActionBtn primary" onclick="viewAmazonBankAuditReceipt(${htmlJsString(row.id)})">View receipt</button>
+            ` : ""}
+          </div>
+        `).join("")}
+      </div>
+    ` : `
+      <div class="emptyState">No Amazon bank audit records are in ${escapeHtml(getPeriodScopeLabel().toLowerCase())}.</div>
+    `}
+  `;
+  openModal();
+}
+
+async function viewAmazonBankAuditReceipt(transactionId){
+  const row = amazonBankAuditRows.find(
+    (candidate) => String(candidate.id) === String(transactionId),
+  );
+  if(!row?.receipt_url){
+    showToast("No receipt is attached to that bank audit record.");
+    return;
+  }
+  const auditScrollTop = modalContent.scrollTop;
+  await openReceiptViewerModal(
+    row,
+    () => {
+      openAmazonBankAuditModal();
+      requestAnimationFrame(() => {
+        modalContent.scrollTop = auditScrollTop;
+      });
+    },
+    row.orderId
+      ? `Bank Receipt - Amazon Order ${row.orderId}`
+      : "Amazon Bank Receipt",
   );
 }
 
@@ -731,6 +808,7 @@ let rawRows=[];
 let headers=[];
 let data=[];
 let unlinkedSourceReceiptEvidence=[];
+let amazonBankAuditRows=[];
 let pendingCsvImportRows=[];
 let currentIndex=0;
 let showOnlyUncategorized=false;
@@ -831,6 +909,40 @@ unlinkedSourceReceiptEvidence = rows
     receipt_verified_at: row.receipt_verified_at || "",
   }));
 
+amazonBankAuditRows = rows
+  .filter((row) => {
+    const auditReason = String(row.superseded_by_source || "");
+    const isAmazonBankAuditRecord = auditReason === "amazon_business"
+      || auditReason.startsWith("amazon_business:")
+      || auditReason === "amazon_business_receipt_evidence"
+      || auditReason.startsWith("amazon_business_receipt_evidence:");
+    return Boolean(
+      row.superseded_at
+      && row.plaid_transaction_id
+      && isAmazonBankAuditRecord
+    );
+  })
+  .map((row) => {
+    const auditReason = String(row.superseded_by_source || "");
+    const hasOrderReference = /^amazon_business:[^:]+/.test(auditReason)
+      || /^amazon_business_receipt_evidence:[^:]+/.test(auditReason);
+    const orderId = auditReason
+      .replace(/^amazon_business_receipt_evidence:?/, "")
+      .replace(/^amazon_business:?/, "");
+    return {
+      id: row.id,
+      orderId,
+      Date: row.date || "",
+      amount: normalizeMoney(row.amount),
+      merchant: row.merchant_name || row.name || "Amazon bank payment",
+      matchedAt: row.superseded_at || "",
+      hasOrderReference,
+      receipt_url: row.receipt_url || "",
+      receipt_verified: row.receipt_verified === true,
+      receipt_verified_at: row.receipt_verified_at || "",
+    };
+  });
+
 data = rows
 .filter((r) => (
   !r.superseded_at
@@ -888,6 +1000,7 @@ data = rows
   updateDateFilterSummary();
   updateAuthenticatedUser();
   renderUnlinkedSourceReceiptEvidence();
+  updateAmazonBankAuditButton();
 
   if(!options.skipAmazonAutoSync){
     maybeAutoSyncAmazonBusiness();
@@ -1780,6 +1893,9 @@ async function forcePlaidSync(){
     const receiptsMatchedLabel = typeof result.receipts_matched === "number"
       ? ` Receipts matched: ${result.receipts_matched}.`
       : "";
+    const inactiveLabel = typeof result.removed === "number" && result.removed > 0
+      ? ` Plaid marked inactive: ${result.removed} (saved in source history; not deleted).`
+      : "";
     const repairErrorLabel = result.webhook_repair_errors?.length
       ? ` Webhook repair errors: ${result.webhook_repair_errors.length}.`
       : "";
@@ -1790,12 +1906,12 @@ async function forcePlaidSync(){
 
     if(result.success === false || result.partial_failure || syncErrors.length){
       console.error("Plaid sync completed with retryable account errors:", syncErrors);
-      showToast(`Sync incomplete.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}${accountErrorLabel} Run sync again to retry.`);
+      showToast(`Sync incomplete.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${inactiveLabel}${repairErrorLabel}${accountErrorLabel} Run sync again to retry.`);
       announceStatus(`Transaction sync incomplete. ${syncErrors.length} account${syncErrors.length === 1 ? "" : "s"} need retry.`);
       return;
     }
 
-    showToast(`Transactions synced.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${repairErrorLabel}`);
+    showToast(`Transactions synced.${resetLabel}${repairedLabel}${receiptsMatchedLabel}${inactiveLabel}${repairErrorLabel}`);
 
   } catch(err){
     console.error(err);
@@ -1977,6 +2093,9 @@ async function syncAmazonBusiness(options = {}){
     const unknownStatusAmazonLines = Number(result.unknown_status_amazon_line_items || 0);
     const nonfinalStatusAmazonLines = Number(result.nonfinal_status_amazon_line_items || 0);
     const missingDateAmazonLines = Number(result.missing_date_amazon_line_items || 0);
+    const importedLineItems = Number(result.line_items ?? result.upserted ?? 0);
+    const matchedBankPayments = Number(result.superseded_plaid_rows || 0);
+    const sourceFactReviewRows = Number(result.superseded_amazon_line_item_rows || 0);
     const historyIncomplete = result.history_incomplete === true || result.history_capped === true;
     const auditHtml = result.audit
       ? `
@@ -1992,36 +2111,64 @@ async function syncAmazonBusiness(options = {}){
 
     if(!silent && isCurrentModalAsyncTask(modalTaskId)){
       modalContent.innerHTML = `
-        <div style="padding:10px;display:grid;gap:10px;">
+        <div class="amazonSyncResult">
           <div><strong>Amazon Business sync complete</strong></div>
-          <div class="small">Order line items synced: ${escapeHtml(result.line_items ?? result.upserted ?? 0)}</div>
-          <div class="small">Transaction rows created/updated: ${escapeHtml(result.transaction_rows ?? 0)}</div>
-          <div class="small">Amazon rows held outside accounting because source facts are not final/usable: ${escapeHtml(result.superseded_amazon_line_item_rows ?? 0)}</div>
-          ${unknownStatusAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held because order status was unavailable: ${escapeHtml(unknownStatusAmazonLines)}</div>` : ""}
-          ${nonfinalStatusAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held until the order reaches CLOSED status: ${escapeHtml(nonfinalStatusAmazonLines)}</div>` : ""}
-          ${missingDateAmazonLines ? `<div class="small" style="color:#92400e;">Amazon rows held because the source did not provide an authoritative order date: ${escapeHtml(missingDateAmazonLines)}. No date or book year was invented.</div>` : ""}
-          ${Number(result.restored_amazon_line_item_rows || 0) ? `<div class="small">Previously hidden Amazon rows restored: ${escapeHtml(result.restored_amazon_line_item_rows)}</div>` : ""}
-          <div class="small">Plaid Amazon rows hidden: ${escapeHtml(result.superseded_plaid_rows ?? 0)}</div>
-          <div class="small">Reconciliation difference rows needing review: ${escapeHtml(reconciliationDifferenceRows)}</div>
-          <div class="small">Unmatched Amazon orders held outside accounting totals: ${escapeHtml(unreconciledAmazonOrders)}</div>
-          ${result.supersede_warning ? `<div class="small" style="color:#92400e;">Plaid hide warning: ${escapeHtml(result.supersede_warning)}</div>` : ""}
-          <div class="small">Date range: ${escapeHtml(result.start_date || "")} to ${escapeHtml(result.end_date || "")}</div>
-          ${result.defaulted_to_book_year ? `<div class="small">History scope: current UTC book year through today.</div>` : ""}
-          ${historyIncomplete ? `<div class="small" style="color:#92400e;">History warning: Amazon limited this request to ${escapeHtml(result.max_history_days || 366)} days. Earlier purchases are not included in this run; sync another bounded date range before treating history as complete.</div>` : ""}
-          <div class="small">Each Amazon product line remains the categorization record; dates only define history and book-year context. With Plaid connected, only confidently reconciled Amazon orders enter accounting totals, while unmatched orders stay itemized in the reconciliation queue to prevent double counting. Without a competing Plaid source, eligible Amazon-only orders can appear directly.</div>
-          ${auditHtml}
-          ${preview}
+          <div class="amazonSyncOutcomeGrid">
+            <div><strong>${escapeHtml(importedLineItems)}</strong><span>Amazon items synced</span></div>
+            <div><strong>${escapeHtml(matchedBankPayments)}</strong><span>bank payments retained</span></div>
+            <div><strong>${escapeHtml(unreconciledAmazonOrders)}</strong><span>waiting for bank match</span></div>
+          </div>
+          <div class="amazonAuditIntro compact">
+            <strong>No transaction was deleted.</strong>
+            <p>Eligible Amazon items remain the records you categorize. Reconciled Plaid payments remain in Amazon Bank Audit history and are not counted a second time.</p>
+          </div>
+          ${unreconciledAmazonOrders ? `
+            <div class="sourceAccountingHoldCallout">
+              <strong>${escapeHtml(unreconciledAmazonOrders)} Amazon order${unreconciledAmazonOrders === 1 ? "" : "s"} waiting for a bank match</strong>
+              <span>The items remain visible for categorization but stay out of totals until the matching payment is confirmed.</span>
+            </div>
+          ` : ""}
+          ${reconciliationDifferenceRows ? `
+            <div class="sourceAccountingHoldCallout">
+              <strong>${escapeHtml(reconciliationDifferenceRows)} Amazon order difference${reconciliationDifferenceRows === 1 ? "" : "s"} need review</strong>
+              <span>Review the difference between the bank payment and Amazon item total; it remains in Needs tax review.</span>
+            </div>
+          ` : ""}
+          <details class="namedDisclosure amazonSyncTechnicalDetails">
+            <summary>Sync details</summary>
+            <div class="disclosureBody">
+              <div class="small">Transaction records created or updated: ${escapeHtml(result.transaction_rows ?? 0)}</div>
+              <div class="small">Source rows awaiting final or usable Amazon facts: ${escapeHtml(sourceFactReviewRows)}</div>
+              ${unknownStatusAmazonLines ? `<div class="small" style="color:#92400e;">Order status unavailable: ${escapeHtml(unknownStatusAmazonLines)}</div>` : ""}
+              ${nonfinalStatusAmazonLines ? `<div class="small" style="color:#92400e;">Orders not yet CLOSED: ${escapeHtml(nonfinalStatusAmazonLines)}</div>` : ""}
+              ${missingDateAmazonLines ? `<div class="small" style="color:#92400e;">Authoritative order date missing: ${escapeHtml(missingDateAmazonLines)}. No date or book year was invented.</div>` : ""}
+              ${Number(result.restored_amazon_line_item_rows || 0) ? `<div class="small">Amazon source rows returned to active review: ${escapeHtml(result.restored_amazon_line_item_rows)}</div>` : ""}
+              <div class="small">Matched Plaid payments retained as audit-only: ${escapeHtml(matchedBankPayments)}</div>
+              ${result.supersede_warning ? `<div class="small" style="color:#92400e;">Bank matching note: ${escapeHtml(result.supersede_warning)}</div>` : ""}
+              <div class="small">Date range: ${escapeHtml(result.start_date || "")} to ${escapeHtml(result.end_date || "")}</div>
+              ${result.defaulted_to_book_year ? `<div class="small">History scope: current UTC book year through today.</div>` : ""}
+              ${historyIncomplete ? `<div class="small" style="color:#92400e;">History warning: Amazon limited this request to ${escapeHtml(result.max_history_days || 366)} days. Earlier purchases are not included in this run; sync another bounded date range before treating history as complete.</div>` : ""}
+              <div class="small">Dates select import history and book year only; each purchased item is categorized by what it is. With Plaid connected, a matching Amazon order enters totals once at item level. Amazon-only orders can enter directly when no competing bank payment exists.</div>
+              ${auditHtml}
+            </div>
+          </details>
+          <details class="namedDisclosure amazonSyncTechnicalDetails">
+            <summary>Imported item preview</summary>
+            <div class="disclosureBody">${preview}</div>
+          </details>
         </div>
       `;
     }
     if(silent && (result.supersede_warning || historyIncomplete || unknownStatusAmazonLines || nonfinalStatusAmazonLines || missingDateAmazonLines)){
       const unresolvedSourceCount = unknownStatusAmazonLines + nonfinalStatusAmazonLines + missingDateAmazonLines;
-      const warning = result.supersede_warning
-        || (historyIncomplete
-          ? "the requested history was capped"
-          : `${unresolvedSourceCount} order line${unresolvedSourceCount === 1 ? "" : "s"} remain outside totals because required source facts are not final or complete`);
-      showToast(`Amazon sync needs attention: ${String(warning)}`);
-      announceStatus("Amazon Business sync completed with reconciliation items needing attention.");
+      if(result.supersede_warning) console.warn("Amazon bank matching note:", result.supersede_warning);
+      const warning = historyIncomplete
+        ? "Amazon history was limited; import another date range before treating it as complete."
+        : unresolvedSourceCount
+          ? `${unresolvedSourceCount} Amazon item${unresolvedSourceCount === 1 ? "" : "s"} need final source details.`
+          : "Some bank payments could not be safely matched; affected items remain out of totals.";
+      showToast(`Amazon sync finished. ${warning}`);
+      announceStatus("Amazon Business sync completed with source details needing review.");
     }
     await loadTransactions({ skipAmazonAutoSync: true });
     return result;
@@ -2160,7 +2307,7 @@ function openReviewFiltersModal(){
     ["categorized", "Categorized"],
     ["draft_split", "Draft splits"],
     ["needs_review", "Needs review"],
-    ["unreconciled_source", "Unreconciled Amazon items"],
+    ["unreconciled_source", "Amazon items waiting for bank match"],
     ["export_ready", "Export ready"],
     ["with_receipt", "With receipt"],
     ["without_receipt", "Without receipt"],
@@ -2260,7 +2407,7 @@ function getTransactionTypeFilterLabel(value = activeTransactionTypeFilter){
     draft_split: "Draft splits",
     needs_review: "Needs review",
     export_ready: "Export ready",
-    unreconciled_source: "Unreconciled Amazon items",
+    unreconciled_source: "Amazon items waiting for bank match",
     with_receipt: "With receipt",
     without_receipt: "Without receipt",
     receipt_unverified: "Attached but unverified",
@@ -2327,13 +2474,14 @@ function updateScopeSummaries(){
     ).length;
     const reconciliationHoldCount = reportIndexes.length - accountingCount;
     const holdSummary = reconciliationHoldCount
-      ? ` • ${reconciliationHoldCount} reconciliation hold${reconciliationHoldCount === 1 ? "" : "s"} excluded from totals`
+      ? ` • ${reconciliationHoldCount} waiting for bank match (not in totals)`
       : "";
     setScopeSummaryText(
       reportSummary,
       `${getPeriodScopeLabel()} • ${accountingCount} purchase${accountingCount === 1 ? "" : "s"}${holdSummary}`,
     );
   }
+  updateAmazonBankAuditButton();
 }
 
 function updateDateFilterSummary(){
@@ -2790,8 +2938,8 @@ async function renderPendingReceiptList(){
   const reconciliationHoldNotice = currentItem.AccountingExcluded === true
     ? `
       <div class="sourceAccountingHoldCallout">
-        <strong>Receipt attachment is held for this Amazon item</strong>
-        <span>Finish Amazon/Plaid reconciliation first. The item remains available for categorization, but receipt verification cannot enter the accounting record while it is excluded.</span>
+        <strong>This Amazon item is waiting for its bank match</strong>
+        <span>You can categorize it now. Attach and verify its receipt after the matching payment is confirmed so the evidence lands on the final item-level accounting record.</span>
       </div>
     `
     : "";
@@ -3916,6 +4064,8 @@ if(allowVerification && !item.receipt_verified){
 if(backAction){
   if(backRoute){
     footerButtons.unshift(`<button class="touchButton" style="background:#1565c0;color:#fff;" onclick="runModalRoute(${htmlJsString(backRoute)})">Back</button>`);
+  }else{
+    footerButtons.unshift(`<button class="touchButton" style="background:#1565c0;color:#fff;" onclick="dismissModalToContext()">Back</button>`);
   }
 }
 
@@ -4173,8 +4323,8 @@ function getPrimaryReviewTask(item, readiness, receiptBusy){
 
   if(item.AccountingExcluded === true){
     return {
-      title: "Categorized — awaiting reconciliation",
-      detail: "This Amazon item stays itemized, but remains outside totals and export until it matches the bank charge.",
+      title: "Categorized — waiting for bank match",
+      detail: "This Amazon item stays itemized and will enter totals once its matching bank payment is confirmed.",
       action: nextButton(),
     };
   }
@@ -4217,9 +4367,9 @@ function renderCategories(item = data[currentIndex] || {}, readiness = getReadin
     <section class="uiSection compactActionSection">
       <div class="sectionLabel">Receipt Actions</div>
       <div class="receiptVerificationStatus pending">
-        Receipt linking is held until this Amazon item is reconciled to its bank charge.
+        Receipt linking will open after this Amazon item matches its bank payment.
       </div>
-      <div class="small">Categorize the individual item now. It remains outside accounting totals and receipt readiness until reconciliation completes.</div>
+      <div class="small">Categorize the individual item now. It is waiting, not deleted, and is not in totals yet.</div>
     </section>
   ` : `
     <section class="uiSection compactActionSection">
@@ -6644,6 +6794,40 @@ function buildSummaryRows(rows, key){
     }));
 }
 
+function buildCategorySummaryRows(rows){
+  const grouped = new Map();
+  rows.forEach((row) => {
+    const category = String(row.Category || "Unassigned");
+    const taxTreatment = String(row["Tax Treatment"] || "review");
+    const key = `${taxTreatment}::${category}`;
+    const current = grouped.get(key) || {
+      Category: category,
+      "Tax Treatment": taxTreatment,
+      "Operating Expense Treatment": taxTreatment === "expense"
+        ? "Current-expense candidate"
+        : taxTreatment === "inventory"
+          ? "No — inventory / COGS input"
+          : "Undetermined",
+      Recognition: taxTreatment === "inventory"
+        ? "Inventory / COGS input; final recognition determined in completed rollforward"
+        : taxTreatment === "expense"
+          ? "Candidate only; readiness and final treatment still require review"
+          : "Resolve before tax treatment",
+      Amount: 0,
+    };
+    current.Amount += Number(row.Amount) || 0;
+    grouped.set(key, current);
+  });
+
+  const treatmentOrder = { expense: 0, inventory: 1, review: 2 };
+  return [...grouped.values()]
+    .map((row) => ({ ...row, Amount: Number(row.Amount.toFixed(2)) }))
+    .sort((left, right) =>
+      (treatmentOrder[left["Tax Treatment"]] ?? 99) - (treatmentOrder[right["Tax Treatment"]] ?? 99)
+      || left.Category.localeCompare(right.Category)
+    );
+}
+
 function buildReviewRows(rows){
   return rows
     .filter((row) => {
@@ -6695,7 +6879,7 @@ function buildAccountingExcludedReviewRows(indexes){
       Description: item.Title || "",
       Category: normalizeCategoryName(item.Category || "Uncategorized"),
       "Original Category": "",
-      "Category Status": "Review-visible; accounting-excluded",
+      "Category Status": "Waiting for bank match; not in accounting totals",
       Amount: normalizeMoney(item.Amount),
       "Transaction Amount": normalizeMoney(item.Amount),
       "Split Transaction": Array.isArray(item.Splits) && item.Splits.length ? "Yes" : "No",
@@ -6705,13 +6889,13 @@ function buildAccountingExcludedReviewRows(indexes){
       "Receipt Verified At": item.receipt_verified_at ? toExcelDateValue(item.receipt_verified_at) : "",
       "Receipt Verified By": item.receipt_verified_by || "",
       "Workflow Readiness": "needs_review",
-      "Readiness Issues": "Amazon item is available for item-level categorization but excluded from accounting until its bank charge is reconciled.",
+      "Readiness Issues": "Amazon item is waiting for its matching bank payment and is not yet included in accounting totals.",
       "Review Status": item.ReviewStatus || "",
       "Deduction Status": item.DeductionStatus || "",
       "Review Note": item.ReviewNote || "",
-      "Schedule C Reference": "Excluded pending source reconciliation",
+      "Schedule C Reference": "Waiting for bank match",
       "Tax Treatment": "review",
-      "Tax Note": "Not included in Detail, category totals, tax buckets, inventory inputs, or COGS until reconciliation is complete.",
+      "Tax Note": "Not included in Detail, category totals, tax buckets, inventory inputs, or COGS until the bank match is confirmed.",
       "Source Merchant": "Amazon Business",
       "Source Product Number": item.AmazonBusinessLineItemKey || "",
     }));
@@ -6729,7 +6913,7 @@ function buildUnlinkedSourceReceiptRows(){
     "Receipt File Reference": row.receipt_url || "",
     "Verified On Bank Record": row.receipt_verified ? "Yes" : "No",
     "Verified At": row.receipt_verified_at ? toExcelDateValue(row.receipt_verified_at) : "",
-    Status: "Preserved on hidden aggregate bank charge; not linked to or inherited by Amazon item records.",
+    Status: "Saved on bank audit record; not linked to or inherited by Amazon item records.",
     }));
 }
 
@@ -7158,7 +7342,7 @@ function showCard(){
     ? `<br><strong class="pendingSourceStatus">Source status: Pending settlement</strong>`
     : "";
   const accountingStatusLine = item.AccountingExcluded
-    ? `<div class="sourceAccountingHoldCallout"><strong>Reconciliation hold</strong><span>Categorize this Amazon item now; it stays out of totals and export until matched to the bank charge.</span></div>`
+    ? `<div class="sourceAccountingHoldCallout"><strong>Waiting for bank match</strong><span>Categorize this Amazon item now. It is not in totals yet and will enter accounting only after the matching payment is confirmed.</span></div>`
     : "";
   const bookYearWarning = taxYear
     ? ""
@@ -7281,18 +7465,62 @@ function updateTotals(){
     return;
   }
 
-  nonZeroCategories.forEach(k => {
-    const treatment = getCategoryTaxMetadata(k).tax_treatment;
-    totals.innerHTML += `
-      <button type="button" class="totalRow" onclick="showCategoryBreakdown(${htmlJsString(k)})">
-        <span>
-          ${escapeHtml(k)}
-          <span class="totalsTreatmentLabel ${escapeHtml(treatment)}">${escapeHtml(getTaxCrosswalkStatus(k, getCategoryTaxMetadata(k)).label)}</span>
-        </span>
-        <span>$${(totalsObj[k] / 100).toFixed(2)}</span>
-      </button>
-    `;
+  const categoryRows = nonZeroCategories.map((category) => {
+    const metadata = getCategoryTaxMetadata(category);
+    return {
+      category,
+      metadata,
+      treatment: ["expense", "inventory"].includes(metadata.tax_treatment)
+        ? metadata.tax_treatment
+        : "review",
+      totalCents: totalsObj[category],
+    };
   });
+  const groupDefinitions = [
+    {
+      treatment: "expense",
+      title: "Operating expenses",
+      description: "Current-expense categories",
+    },
+    {
+      treatment: "inventory",
+      title: "Inventory / COGS inputs",
+      description: "Not operating expenses — inputs to the final COGS calculation",
+    },
+    {
+      treatment: "review",
+      title: "Needs tax review",
+      description: "Not included in the operating-expense total until resolved",
+    },
+  ];
+
+  totals.innerHTML = groupDefinitions.map((group) => {
+    const rows = categoryRows.filter((row) => row.treatment === group.treatment);
+    if(!rows.length) return "";
+    const groupTotalCents = rows.reduce((sum, row) => sum + row.totalCents, 0);
+    return `
+      <section class="totalsGroup ${escapeHtml(group.treatment)}" aria-label="${escapeHtml(group.title)}">
+        <div class="totalsGroupHeader">
+          <span>
+            <strong>${escapeHtml(group.title)}</strong>
+            <small>${escapeHtml(group.description)}</small>
+          </span>
+          <strong>$${(groupTotalCents / 100).toFixed(2)}</strong>
+        </div>
+        <div class="totalsGroupRows">
+          ${rows.map((row) => `
+            <button type="button" class="totalRow" onclick="showCategoryBreakdown(${htmlJsString(row.category)})">
+              <span>
+                ${escapeHtml(row.category)}
+                <span class="totalsTreatmentLabel ${escapeHtml(row.treatment)}">${escapeHtml(getTaxCrosswalkStatus(row.category, row.metadata).label)}</span>
+              </span>
+              <span>$${(row.totalCents / 100).toFixed(2)}</span>
+            </button>
+          `).join("")}
+        </div>
+      </section>
+    `;
+  }).join("");
 
 }
 
@@ -7358,7 +7586,7 @@ function updateReviewDashboard(){
   const secondaryButtons = [
     ["uncategorized", "Uncategorized", summary.counts.unprocessed],
     ["draft_split", "Draft splits", summary.counts.draft_split],
-    ["unreconciled_source", "Unreconciled Amazon", summary.accountingExcludedCount],
+    ["unreconciled_source", "Amazon bank-match queue", summary.accountingExcludedCount],
     ["receipt_unverified", "Unverified receipts", unverifiedReceipts],
   ];
   const renderQueueButton = ([filter, label, count]) => `
@@ -7527,8 +7755,8 @@ function exportExcel(){
       </div>
       ${summary.accountingExcludedCount ? `
         <div class="sourceAccountingHoldCallout">
-          <strong>${summary.accountingExcludedCount} unreconciled Amazon item${summary.accountingExcludedCount === 1 ? "" : "s"} will not enter accounting sheets</strong>
-          <span>They remain available on Review Items so item-level categorization work is visible without double-counting the bank charge.</span>
+          <strong>${summary.accountingExcludedCount} Amazon item${summary.accountingExcludedCount === 1 ? "" : "s"} in the bank-match queue</strong>
+          <span>They stay visible on Review Items but do not enter accounting sheets until matched, preventing the bank payment and item from both being counted.</span>
         </div>
       ` : ""}
       ${notReady ? `<p class="preflightWarning">The full-scope workbook will include unresolved purchases on the Review Items sheet. Use “ready only” if you want a clean operational handoff.</p>` : ""}
@@ -7562,7 +7790,7 @@ const detailWs = XLSX.utils.json_to_sheet(exportRows.length
   : [{ Note: "No accounting-included purchases in this scope." }], { UTC: true });
 formatWorksheetNumbers(detailWs, getWorksheetColumnIndexes(detailWs, ["Transaction Amount", "Amount"]));
 
-const categorySummaryRows = buildSummaryRows(exportRows, "Category");
+const categorySummaryRows = buildCategorySummaryRows(exportRows);
 const summaryByCategoryWs = XLSX.utils.json_to_sheet(categorySummaryRows.length
   ? categorySummaryRows
   : [{ Note: "No accounting-included category totals in this scope." }], { UTC: true });
@@ -7727,7 +7955,7 @@ async function connectBank() {
         ? ` Imported: ${exchangeData.imported}.`
         : "";
       const removedLabel = typeof exchangeData.removed === "number" && exchangeData.removed > 0
-        ? ` Removed: ${exchangeData.removed}.`
+        ? ` Plaid marked inactive: ${exchangeData.removed} (saved in source history; not deleted).`
         : "";
       const repairedLabel = exchangeData.webhook_updated === true
         ? " Webhook repaired."

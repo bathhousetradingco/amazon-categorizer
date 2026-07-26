@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
 const appJs = readFileSync(new URL("../assets/app.js", import.meta.url), "utf8");
+const appCss = readFileSync(new URL("../assets/app.css", import.meta.url), "utf8");
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const receiptMigration = readFileSync(
   new URL("../supabase/migrations/202607250001_receipt_verification.sql", import.meta.url),
@@ -258,13 +259,16 @@ test("manual source sync actions reject duplicate in-flight requests", () => {
 
 test("Amazon reconciliation makes staged purchases explicit to manual and automatic sync users", () => {
   assert.match(appJs, /result\.unreconciled_amazon_order_count/);
-  assert.match(appJs, /Unmatched Amazon orders held outside accounting totals/);
-  assert.match(appJs, /only confidently reconciled Amazon orders enter accounting totals/i);
+  assert.match(appJs, /waiting for a bank match/);
+  assert.match(appJs, /No transaction was deleted/);
+  assert.match(appJs, /Eligible Amazon items remain the records you categorize/);
+  assert.match(appJs, /not counted a second time/);
   assert.match(
     appJs,
     /if\(silent && \(result\.supersede_warning \|\| historyIncomplete/,
   );
-  assert.match(appJs, /Amazon sync needs attention/);
+  assert.match(appJs, /Amazon sync finished/);
+  assert.match(appJs, /Some bank payments could not be safely matched/);
   assert.match(indexHtml, /amazonSyncStartDate/);
   assert.match(indexHtml, /amazonSyncEndDate/);
   assert.match(indexHtml, /Amazon purchases stay item by item/);
@@ -274,7 +278,7 @@ test("Amazon reconciliation makes staged purchases explicit to manual and automa
   assert.match(appJs, /result\.nonfinal_status_amazon_line_items/);
   assert.match(appJs, /result\.missing_date_amazon_line_items/);
   assert.match(appJs, /No date or book year was invented/);
-  assert.match(appJs, /held until the order reaches CLOSED status/i);
+  assert.match(appJs, /Orders not yet CLOSED/i);
   assert.match(appJs, /result\.history_incomplete/);
   assert.match(appJs, /Earlier purchases are not included in this run/i);
   assert.match(
@@ -284,9 +288,11 @@ test("Amazon reconciliation makes staged purchases explicit to manual and automa
   assert.match(appJs, /AccountingExcluded:[\s\S]*amazon_business_sync_staging/);
   assert.match(appJs, /if\(d\.AccountingExcluded === true\) return/);
   assert.match(appJs, /buildAccountingExcludedReviewRows/);
-  assert.match(appJs, /Review-visible; accounting-excluded/);
+  assert.match(appJs, /Waiting for bank match; not in accounting totals/);
   assert.match(appJs, /buildExportRows[\s\S]*item\.AccountingExcluded === true\) return/);
   assert.match(indexHtml, /unreconciled_source/);
+  assert.match(appJs, /<summary>Sync details<\/summary>/);
+  assert.match(appJs, /<summary>Imported item preview<\/summary>/);
 
   const categorizeSection = sourceSection(
     appJs,
@@ -303,10 +309,47 @@ test("bank-side Amazon receipt evidence remains visible but never verifies item 
     appJs,
     /hiddenReason\.startsWith\("amazon_business_receipt_evidence:"\)/,
   );
-  assert.match(appJs, /Preserved bank receipt evidence/);
-  assert.match(appJs, /they do not verify any Amazon item/i);
+  assert.match(appJs, /Bank receipts needing item assignment/);
+  assert.match(appJs, /They do not verify an individual Amazon item/i);
   assert.match(appJs, /buildUnlinkedSourceReceiptRows/);
   assert.match(appJs, /"Unlinked Receipts"/);
+});
+
+test("retained Amazon bank records are visible as audit history without claiming a current match", () => {
+  assert.match(indexHtml, /id="amazonBankAuditBtn"[^>]+openAmazonBankAuditModal\(\)/);
+  assert.match(indexHtml, /Amazon Bank Audit/);
+  assert.ok(
+    indexHtml.indexOf("Sync Amazon Business") < indexHtml.indexOf('id="amazonBankAuditBtn"'),
+    "Amazon Bank Audit should follow the Amazon sync action",
+  );
+  assert.match(appJs, /let amazonBankAuditRows=\[\]/);
+  assert.match(appJs, /auditReason === "amazon_business"/);
+  assert.match(appJs, /auditReason\.startsWith\("amazon_business:"\)/);
+  assert.match(appJs, /Legacy audit record • not counted/);
+
+  const auditSection = sourceSection(
+    appJs,
+    "function openAmazonBankAuditModal()",
+    "async function viewAmazonBankAuditReceipt",
+  );
+  assert.match(auditSection, /retained bank audit history/i);
+  assert.match(auditSection, /older reconciliation candidate/i);
+  assert.match(auditSection, /nothing listed here is counted separately/i);
+  assert.match(auditSection, /bank-payment date/i);
+  assert.doesNotMatch(auditSection, /current match/i);
+  assert.match(appJs, /function getAmazonBankAuditRowsInPeriod\(\)[\s\S]*\.sort\(/);
+  assert.match(appJs, /viewAmazonBankAuditReceipt[\s\S]*auditScrollTop[\s\S]*openAmazonBankAuditModal/);
+  assert.match(appJs, /onclick="dismissModalToContext\(\)">Back/);
+
+  const scopeSummarySection = sourceSection(
+    appJs,
+    "function setScopeSummaryText(container, text)",
+    "function updateDateFilterSummary()",
+  );
+  assert.match(scopeSummarySection, /updateAmazonBankAuditButton\(\)/);
+  assert.match(appCss, /\.amazonBankAuditBtn/);
+  assert.match(appCss, /\.amazonAuditRow/);
+  assert.match(appCss, /@media \(max-width: 480px\)[\s\S]*\.amazonSyncOutcomeGrid/);
 });
 
 test("manual transaction creation reloads by immutable id and rejects double submit", () => {
@@ -408,9 +451,24 @@ test("reports use period-only indexes while queue status remains Review-only", (
   );
 
   assert.match(totalsSection, /const visible = getReportIndexes\(\)/);
+  assert.match(totalsSection, /if\(d\.AccountingExcluded === true\) return/);
+  assert.match(totalsSection, /title: "Operating expenses"/);
+  assert.match(totalsSection, /title: "Inventory \/ COGS inputs"/);
+  assert.match(totalsSection, /title: "Needs tax review"/);
+  assert.match(totalsSection, /\["expense", "inventory"\]\.includes\(metadata\.tax_treatment\)/);
+  assert.match(totalsSection, /: "review"/);
+  assert.match(totalsSection, /showCategoryBreakdown/);
+  assert.match(appCss, /\.totalsGroup\.expense/);
+  assert.match(appCss, /\.totalsGroup\.inventory/);
+  assert.match(appCss, /\.totalsGroup\.review/);
   assert.match(breakdownSection, /const visible = getReportIndexes\(\)/);
   assert.match(exportSection, /const indexes = getReportIndexes\(\)/);
   assert.match(exportSection, /function confirmExportExcel[\s\S]*getReportIndexes\(\)\.filter/);
+  assert.match(appJs, /function buildCategorySummaryRows\(rows\)/);
+  assert.match(appJs, /"Operating Expense Treatment": taxTreatment === "expense"/);
+  assert.match(appJs, /"Current-expense candidate"/);
+  assert.match(appJs, /"Undetermined"/);
+  assert.match(appJs, /final recognition determined in completed rollforward/);
   assert.match(qaSection, /getReportIndexes\(\)\.forEach/);
   assert.doesNotMatch(queueFilterSection, /updateTotals\(/);
   assert.match(appJs, /Reports use the selected period only/);
@@ -435,7 +493,7 @@ test("receipt capture is inline and manual attachment names and binds its target
   assert.match(receiptListSection, /Attach to \$\{escapeHtml\(attachTargetLabel\)\}/);
   assert.match(receiptListSection, /currentItem\.id/);
   assert.match(receiptListSection, /currentItem\.AccountingExcluded !== true/);
-  assert.match(receiptListSection, /Receipt attachment is held for this Amazon item/);
+  assert.match(receiptListSection, /This Amazon item is waiting for its bank match/);
 
   const attachSection = sourceSection(
     appJs,
@@ -489,8 +547,8 @@ test("scope summaries preserve nested controls and secondary queue states stay d
   assert.match(scopeSummarySection, /container\.prepend\(textTarget\)/);
   assert.doesNotMatch(scopeSummarySection, /reviewSummary\.(?:innerText|textContent)\s*=/);
   assert.match(scopeSummarySection, /AccountingExcluded !== true/);
-  assert.match(scopeSummarySection, /reconciliation hold/);
-  assert.match(scopeSummarySection, /excluded from totals/);
+  assert.match(scopeSummarySection, /waiting for bank match/);
+  assert.match(scopeSummarySection, /not in totals/);
 
   const dashboardSection = sourceSection(
     appJs,
@@ -631,7 +689,7 @@ test("each purchase restores the original action hierarchy while retaining guard
   assert.match(actionSection, />Categorization Actions<\/div>/);
   assert.match(actionSection, />Tools<\/div>/);
   assert.match(actionSection, />Receipt Actions<\/div>/);
-  assert.match(actionSection, /Receipt linking is held until this Amazon item is reconciled/);
+  assert.match(actionSection, /Receipt linking will open after this Amazon item matches its bank payment/);
   assert.match(actionSection, /isManuallyDeletableTransaction\(item\)/);
   assert.match(actionSection, /categorySavePending/);
   assert.match(actionSection, /openCategoryModal\(\)/);
@@ -656,7 +714,7 @@ test("the current purchase keeps facts compact and only reveals real split lines
   assert.match(showCardSection, /lineItemsSection\.hidden = true/);
   assert.match(showCardSection, /lineItemsSection\.hidden = !hasSplitLines/);
   assert.match(showCardSection, /<summary>Why this needs attention<\/summary>/);
-  assert.match(showCardSection, /Reconciliation hold/);
+  assert.match(showCardSection, /Waiting for bank match/);
   assert.match(showCardSection, /Inventory \/ later COGS — not current expense/);
   assert.match(showCardSection, /Current expense/);
   assert.match(showCardSection, /Mixed treatment/);
@@ -717,5 +775,5 @@ test("receipt capture and evidence stay compact until the user opens them", () =
     "async function viewUnlinkedSourceReceipt",
   );
   assert.match(evidenceSection, /<details class="namedDisclosure unlinkedSourceReceiptDisclosure">/);
-  assert.match(evidenceSection, /Preserved bank receipt evidence/);
+  assert.match(evidenceSection, /Bank receipts needing item assignment/);
 });
